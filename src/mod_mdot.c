@@ -62,8 +62,10 @@
 #define MDOT_JOB_DATA          2048
 #define MDOT_JOB_AUX           160
 #define MDOT_MAX_JOBS          2
-#define MDOT_MAX_BROKERS       3
-#define MDOT_NET_STACK_WORDS   4096  /* ESP-IDF xTaskCreate 栈单位是字节，4KB（lwIP 同步 socket/DNS 栈较深） */
+#define MDOT_MAX_BROKERS       5   /* 实测 4 稳定；5 单次可用，8 待后续内存优化 */
+#define MDOT_HOST_LEN          48
+#define MDOT_SCRATCH_SIZE      1024  /* MQTT RPC code/result scratch */
+#define MDOT_NET_STACK_WORDS   3584  /* ESP-IDF xTaskCreate 栈单位是字节（压测后 high-water 约剩 2KB） */
 #define MDOT_FILE_CHUNK        2048
 #define MDOT_DEDUP_N           16
 #define MDOT_DEDUP_TTL_MS      150000
@@ -151,7 +153,7 @@ typedef struct {
 } mdot_conn_t;
 
 typedef struct {
-    char host[64];
+    char host[MDOT_HOST_LEN];
     uint16_t port;
     int fd;
     uint8_t state;
@@ -171,7 +173,7 @@ typedef struct {
     char topic[MDOT_JOB_AUX];
     char reply_topic[MDOT_JOB_AUX];
     char client_id[32];
-    char host[MDOT_MAX_BROKERS][64];
+    char host[MDOT_MAX_BROKERS][MDOT_HOST_LEN];
     uint16_t port[MDOT_MAX_BROKERS];
     uint8_t nbrokers;
 } mdot_cfg_t;
@@ -238,7 +240,7 @@ static uint8_t g_mq_tx[256];
 
 /* dedup ring, only touched from the MicroPython main task */
 static struct {
-    char id[32];
+    char id[24];
     uint64_t ts;
 } g_dedup[MDOT_DEDUP_N];
 static uint8_t g_dedup_next = 0;
@@ -690,7 +692,7 @@ static void build_mqtt_response(mdot_job_t *job, const char *req_id, int ok,
     job->data_len = (uint32_t)pos;
 }
 
-static char g_scratch[MDOT_JOB_DATA];
+static char g_scratch[MDOT_SCRATCH_SIZE];
 
 static void job_do_http_rpc(mdot_job_t *job) {
     size_t rlen = 0;
@@ -771,7 +773,7 @@ static void job_do_mqtt_rpc(mdot_job_t *job) {
     }
     size_t code_len = 0;
     const char *code = mp_obj_str_get_data(code_obj, &code_len);
-    if (code_len >= MDOT_JOB_DATA) {
+    if (code_len >= MDOT_SCRATCH_SIZE) {
         build_mqtt_response(job, req_id, 0, "", "code too long");
         nlr_pop();
         return;
@@ -780,7 +782,7 @@ static void job_do_mqtt_rpc(mdot_job_t *job) {
     g_scratch[code_len] = 0;
 
     size_t rlen = 0;
-    int rc = rpc_exec(g_scratch, g_scratch, MDOT_JOB_DATA, &rlen);
+    int rc = rpc_exec(g_scratch, g_scratch, MDOT_SCRATCH_SIZE, &rlen);
     g_stat.req++;
     if (rc == 0) {
         build_mqtt_response(job, req_id, 1, g_scratch, "");
@@ -1065,11 +1067,22 @@ static int mqtt_send_publish(int bi, const char *topic, const uint8_t *payload, 
     hdr[hlen++] = 0x30;
     hlen += mqtt_put_varint(hdr + hlen, rem);
     b->last_tx = now_ms();
-    if (sock_send_all(b->fd, hdr, hlen, 1000) != 0) return -1;
+    /* 常见回包很小：合并成一次 send，避免多段 send 各自等待超时把网络任务卡住 */
+    size_t total = hlen + 2 + tl + plen;
+    if (total <= 512) {
+        uint8_t tmp[512];
+        size_t pos = 0;
+        memcpy(tmp + pos, hdr, hlen); pos += hlen;
+        tmp[pos++] = (uint8_t)(tl >> 8); tmp[pos++] = (uint8_t)(tl & 0xff);
+        memcpy(tmp + pos, topic, tl); pos += tl;
+        if (plen > 0) { memcpy(tmp + pos, payload, plen); pos += plen; }
+        return sock_send_all(b->fd, tmp, pos, 250) == 0 ? 0 : -1;
+    }
+    if (sock_send_all(b->fd, hdr, hlen, 250) != 0) return -1;
     uint8_t tlen[2] = {(uint8_t)(tl >> 8), (uint8_t)(tl & 0xff)};
-    if (sock_send_all(b->fd, tlen, 2, 1000) != 0) return -1;
-    if (sock_send_all(b->fd, topic, tl, 1000) != 0) return -1;
-    if (plen > 0 && sock_send_all(b->fd, payload, plen, 1000) != 0) return -1;
+    if (sock_send_all(b->fd, tlen, 2, 250) != 0) return -1;
+    if (sock_send_all(b->fd, topic, tl, 250) != 0) return -1;
+    if (plen > 0 && sock_send_all(b->fd, payload, plen, 250) != 0) return -1;
     return 0;
 }
 
@@ -2059,23 +2072,41 @@ static void mqtt_apply_config(void) {
         return;
     }
     mtx_lock();
-    g_cfg = g_cfg_stage;
+    if (!g_cfg_pending) {
+        mtx_unlock();
+        return;
+    }
     g_cfg_pending = 0;
-    mtx_unlock();
+    int session_changed = strcmp(g_cfg_stage.topic, g_cfg.topic) != 0
+        || strcmp(g_cfg_stage.client_id, g_cfg.client_id) != 0;
+    int any_changed = 0;
     for (int i = 0; i < MDOT_MAX_BROKERS; i++) {
+        int same = (i < g_cfg_stage.nbrokers && i < g_cfg.nbrokers
+            && g_cfg_stage.port[i] == g_cfg.port[i]
+            && strcmp(g_cfg_stage.host[i], g_cfg.host[i]) == 0);
+        if (same && !session_changed && g_brokers[i].host[0]
+            && g_brokers[i].port == g_cfg_stage.port[i]) {
+            /* 未变化的 broker 保留现有连接，动态加 broker 时不断线 */
+            continue;
+        }
         mqtt_broker_close(i);
         memset(&g_brokers[i], 0, sizeof(g_brokers[i]));
         g_brokers[i].fd = -1;
         g_brokers[i].backoff = 1000;
         g_brokers[i].next_retry = now_ms() + 100;
-        if (i < g_cfg.nbrokers) {
-            strncpy(g_brokers[i].host, g_cfg.host[i], sizeof(g_brokers[i].host) - 1);
-            g_brokers[i].port = g_cfg.port[i];
+        if (i < g_cfg_stage.nbrokers) {
+            strncpy(g_brokers[i].host, g_cfg_stage.host[i], sizeof(g_brokers[i].host) - 1);
+            g_brokers[i].port = g_cfg_stage.port[i];
         }
+        any_changed = 1;
     }
-    g_mq_owner = -1;
-    mq_parser_reset();
+    g_cfg = g_cfg_stage;
+    if (any_changed) {
+        g_mq_owner = -1;
+        mq_parser_reset();
+    }
     g_mqtt_enabled = (g_cfg.nbrokers > 0 && g_cfg.topic[0] != 0);
+    mtx_unlock();
 }
 
 static void mqtt_poll(fd_set *rfds, fd_set *wfds) {
@@ -2176,16 +2207,7 @@ static void mdot_net_task(void *arg) {
                 g_listen_fd = -1;
             }
             g_http_bound_port = 0;
-            if (g_http_conn >= 0) {
-                mdot_conn_t *hc = &g_conns[g_http_conn];
-                if (hc->fd >= 0) {
-                    close(hc->fd);
-                    hc->fd = -1;
-                }
-                hc->mode = CONN_FREE;
-                hc->http_state = HTTP_ST_READ;
-                g_http_conn = -1;
-            }
+            /* 已接入的 HTTP 连接继续把当前请求处理完，避免 config_set 改端口时丢回包 */
         }
         if (g_http_enabled && g_listen_fd < 0 && (int32_t)(now - g_http_next_bind) >= 0) {
             int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -2395,6 +2417,7 @@ static mp_obj_t mdot_bind_globals(mp_obj_t globals_in) {
         { MP_QSTR_machine, MP_QSTR_machine },
         { MP_QSTR_network, MP_QSTR_network },
         { MP_QSTR_esp32, MP_QSTR_esp32 },
+        { MP_QSTR_rpc, MP_QSTR_rpc },
     };
     nlr_buf_t nlr;
     if (nlr_push(&nlr) == 0) {

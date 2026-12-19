@@ -5,9 +5,9 @@
   1. 检查/安装系统构建依赖（Linux + apt 且 root 时自动安装）
   2. 克隆 MicroPython v1.29.0（浅克隆）
   3. 克隆 ESP-IDF v5.5.2（含子模块），必要时执行 install.sh esp32c3
-  4. 复制 src/mod_mdot.c、src/mod_mdot.h、src/mdot.py 并自动打补丁
+  4. 复制 src/mod_mdot.c、src/mod_mdot.h、src/rpc.py、src/mdot.py 并自动打补丁
   5. 导出 ESP-IDF 环境，编译 mpy-cross 与 ports/esp32 (ESP32_GENERIC_C3)
-  6. 输出 bin 到 prebuilt/ESP32_GENERIC_C3_mdot_v1.29.0.bin
+  6. 输出 bin 到 prebuilt/ESP32_GENERIC_C3_rpc_v1.29.0.bin
 
 用法：
   python3 build.py
@@ -30,7 +30,17 @@ MP_TAG = "v1.29.0"
 IDF_REPO = "https://github.com/espressif/esp-idf.git"
 IDF_TAG = "v5.5.2"
 BOARD = "ESP32_GENERIC_C3"
-OUT_NAME = "ESP32_GENERIC_C3_mdot_v1.29.0.bin"
+OUT_NAME = "ESP32_GENERIC_C3_rpc_v1.29.0.bin"
+
+# 4~5 个 broker 稳定运行所需的 lwIP 配置（5 broker 最坏 11 sockets，留 1 个余量）
+SDKCONFIG_OVERRIDES = {
+    "CONFIG_LWIP_MAX_SOCKETS": "12",
+    "CONFIG_LWIP_MAX_ACTIVE_TCP": "16",
+    "CONFIG_LWIP_TCP_SND_BUF_DEFAULT": "2920",
+    "CONFIG_LWIP_TCP_WND_DEFAULT": "2920",
+    "CONFIG_APP_REPRODUCIBLE_BUILD": "y",
+}
+REPRO_DATE_EPOCH = os.environ.get("SOURCE_DATE_EPOCH", "1767225600")  # 2026-01-01 UTC
 
 APT_PACKAGES = [
     "git", "make", "gcc", "g++", "cmake", "ninja-build", "python3",
@@ -112,6 +122,7 @@ def copy_sources(repo_root, mp_dir):
     modules_dir.mkdir(exist_ok=True)
     for name in ("mod_mdot.c", "mod_mdot.h"):
         shutil.copy2(src / name, port_dir / name)
+    shutil.copy2(src / "rpc.py", modules_dir / "rpc.py")
     shutil.copy2(src / "mdot.py", modules_dir / "mdot.py")
     log("已复制源码到 %s" % port_dir)
 
@@ -158,6 +169,42 @@ def patch_main_c(mp_dir):
         log("main.c 已包含 mdot 补丁，跳过")
 
 
+def patch_sdkconfig(mp_dir):
+    """把 lwIP socket/TCP 缓冲配置写入 boards/sdkconfig.base，并强制重新生成 sdkconfig。"""
+    base = mp_dir / "ports" / "esp32" / "boards" / "sdkconfig.base"
+    text = base.read_text(encoding="utf-8")
+    new = text
+    for key, val in SDKCONFIG_OVERRIDES.items():
+        new = re.sub(r"(?m)^" + re.escape(key) + r"=.*\n?", "", new)
+        if not new.endswith("\n"):
+            new += "\n"
+        new += "%s=%s\n" % (key, val)
+    changed = new != text
+    if changed:
+        base.write_text(new, encoding="utf-8")
+        log("已更新 boards/sdkconfig.base（lwIP sockets/TCP 缓冲）")
+    build_dir = mp_dir / "ports" / "esp32" / ("build-" + BOARD)
+    header = build_dir / "config" / "sdkconfig.h"
+    need_reconfig = changed
+    if header.exists():
+        htext = header.read_text(encoding="utf-8", errors="ignore")
+        for key, val in SDKCONFIG_OVERRIDES.items():
+            expect = "1" if val == "y" else val
+            if ("#define %s %s" % (key, expect)) not in htext:
+                need_reconfig = True
+                break
+    else:
+        need_reconfig = True
+    if need_reconfig:
+        for rel in ("sdkconfig", "submodules/sdkconfig", "config", "submodules/config"):
+            p = build_dir / rel
+            if p.is_dir():
+                shutil.rmtree(p, ignore_errors=True)
+            elif p.exists():
+                p.unlink()
+        log("已清理缓存的 sdkconfig，准备重新生成")
+
+
 def build_firmware(mp_dir, idf_dir, jobs):
     script = (
         "set -e\n"
@@ -179,7 +226,8 @@ def build_firmware(mp_dir, idf_dir, jobs):
     env = os.environ.copy()
     env["IDF_PATH"] = str(idf_dir)
     env["IDF_PATH_FORCE"] = "1"
-    log("开始编译（jobs=%d）..." % jobs)
+    env["SOURCE_DATE_EPOCH"] = REPRO_DATE_EPOCH
+    log("开始编译（jobs=%d，SOURCE_DATE_EPOCH=%s）..." % (jobs, REPRO_DATE_EPOCH))
     run(["bash", "-c", script], env=env)
 
 
@@ -203,7 +251,7 @@ def main(argv=None):
     default_work = os.environ.get(
         "MPY_RPC_WORKDIR", str(Path.home() / ".cache" / "mpy_rpc_firmware")
     )
-    parser = argparse.ArgumentParser(description="一键构建 ESP32-C3 mdot RPC 固件")
+    parser = argparse.ArgumentParser(description="一键构建 ESP32-C3 rpc 固件（内置 HTTP/WS/MQTT RPC）")
     parser.add_argument("--workdir", default=default_work,
                         help="环境目录（默认 ~/.cache/mpy_rpc_firmware）")
     parser.add_argument("--mp-dir", default=None,
@@ -238,6 +286,7 @@ def main(argv=None):
     copy_sources(repo_root, mp_dir)
     patch_cmake(mp_dir)
     patch_main_c(mp_dir)
+    patch_sdkconfig(mp_dir)
     build_firmware(mp_dir, idf_dir, args.jobs)
 
     built = mp_dir / "ports" / "esp32" / ("build-" + BOARD) / "micropython.bin"

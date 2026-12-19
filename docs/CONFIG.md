@@ -1,140 +1,97 @@
 # `/rpc.json` 配置参考
 
-固件在 `import mdot` 时读取文件系统根目录 `/rpc.json`。
+固件在 `import rpc` 时读取 `/rpc.json`；文件不存在会自动创建默认模板。
 
-- 文件不存在：自动创建默认模板（见下）
-- 文件存在但 JSON 非法：打印 `[mdot] rpc.json: ...`，降级为 HTTP 默认配置（port=80, key=`-`, http_enable=true）且 `mqtt_enable=false`
-- 未识别的键：忽略（不会报错）
-- 只使用 HTTP/MQTT 相关键；项目 `rpc.json` 里的 `aliyun_log`、`pty`、`publish_apk`、`pub_key` 等均忽略
+- 未知键忽略
+- 文件存在但 JSON 非法：打印 `[rpc] rpc.json: ...`，降级为 HTTP 默认配置（port=80、key=`-`、http_enable=true）且 `mqtt_enable=false`，不阻塞启动
+- 可通过 `rpc.config_set(**ka)` 动态修改并写回（保留未知键），或 `rpc.reload()` 重新读取
 
-## 默认模板（首次运行自动创建）
+## 默认模板
 
 ```json
 {
-  "mqtt_enable": true,
-  "client_id": "c3rpc-7b87b4",
   "request_topic": "ESP32C3_XXXXXXXXXXXX",
   "mqtt_reply_topic": "sys/device/response",
-  "key": "-",
-  "broker_list_add": [
+  "broker_list": [
     "broker.mqtt-dashboard.com:1883",
     "broker.emqx.io:1883",
     "test.mosquitto.org:1883"
   ],
+  "key": "-",
   "http_port": 80,
-  "http_enable": true
-}
-```
-
-`ESP32C3_XXXXXXXXXXXX` 由 `mdot.machine_id()` 生成：`ESP32C3_` + `machine.unique_id()`（6 字节 MAC）大写十六进制；`client_id` 默认 `c3rpc-` + MAC 后 6 位小写。
-
-## 键列表
-
-### MQTT
-
-| 键 | 类型 | 默认 | 说明 |
-|---|---|---|---|
-| `mqtt_enable` | bool | `true` | 是否启动 MQTT RPC；`false` 时断开且不建立 broker 连接 |
-| `request_topic` | string | 机器 ID | 订阅的请求 topic；值为 `=` 或空时视为未配置 |
-| `topic` | string | - | `request_topic` 别名，优先级更高 |
-| `request_topic_map` | object | - | `{机器ID: topic}`，兼容项目 `rpc.json`；命中时优先级最高 |
-| `mqtt_reply_topic` | string | `sys/device/response` | 请求缺少 `reply_topic` 时的回包 topic |
-| `reply_topic` | string | - | `mqtt_reply_topic` 别名 |
-| `broker_list_add` | array | 公共 broker×3 | 条目 `[user:pass@]host[:port]`，默认端口 1883；用户名密码部分忽略 |
-| `broker_list` / `brokers` | array | - | `broker_list_add` 别名；支持 `"host:port"`、`["host", 1883]`、`{"host": "...", "port": 1883}` |
-| `broker_list_del` | array | - | 删除匹配的 broker（按 `host:port`，host 不区分大小写） |
-| `broker_list_no` | object | - | 如 `{"host:1883": ["server"]}`；列表含 `server` 或 `device` 时屏蔽该 broker |
-| `client_id` | string | `c3rpc-<mac6>` | MQTT client id，最长 31 字符 |
-
-broker 解析规则：
-
-- 字符串先去掉 `scheme://` 与 `user:pass@` 前缀，再解析 `host:port`（无端口默认 1883）
-- 最多取前 3 个（`MDOT_MAX_BROKERS=3`）
-- 只支持明文 1883，不支持 TLS/认证
-
-topic 解析优先级：
-
-1. `request_topic_map[machine_id]`（也尝试匹配去掉 `ESP32C3_` 前缀的 MAC 十六进制）
-2. `topic`
-3. `request_topic`（忽略空值与 `=`）
-4. `machine_id()`
-
-### HTTP / WebSocket
-
-| 键 | 类型 | 默认 | 说明 |
-|---|---|---|---|
-| `http_enable` | bool | `true` | 是否启动 HTTP/WS 监听 |
-| `http_port` | int | `80` | 监听端口 1–65535，非法值回落 80 |
-| `key` | string | `-` | RPC URL 前缀，最长 31 字符；空/非法回落 `-` |
-| `http_key` | string | - | `key` 别名 |
-
-`key` 语义：
-
-- `key="-"`（默认）：`/-<代码>`，兼容旧 `mdot.py`
-- `key="abc"`：`/abc<代码>` 或 `/abc/<代码>`
-- `/<key>` 后的内容做 URL 解码后交给 exec；空代码等价 `r=stat()`
-- 不带 key 前缀的路径走静态文件（`/` → `/index.html`），`/token` 与 `/ws` 固定路径不受 key 影响
-
-### 布尔值兼容
-
-`http_enable` / `mqtt_enable` 接受 JSON 布尔值，也兼容 `0/1` 与字符串 `"true"/"false"/"on"/"off"/"yes"/"no"`。
-
-## 与项目 `rpc.json` 的兼容性
-
-| 项目 `rpc.json` 键 | 固件处理 |
-|---|---|
-| `request_topic` | 支持 |
-| `request_topic_map` | 支持（按机器 ID 查找） |
-| `broker_list_add` | 支持 |
-| `broker_list_del` | 支持 |
-| `broker_list_no` | 支持（按 `server` / `device` 屏蔽） |
-| `mqtt_reply_topic` | 支持 |
-| `pub_key` | 忽略（暂未实现 ECDSA 验签） |
-| `basic_auth` / HTTP 别名 | 忽略（暂未实现） |
-| 其他业务键（`aliyun_log`、`pty`、`publish_apk` 等） | 忽略 |
-
-## 示例
-
-### 自定义 HTTP 端口与 key
-
-```json
-{
-  "http_port": 8080,
-  "key": "k9",
   "http_enable": true,
-  "mqtt_enable": false,
-  "request_topic": "ESP32C3_XXXXXXXXXXXX"
-}
-```
-
-访问 `http://192.168.1.150:8080/k9r=1+1`；旧的 `/-r=1+1` 不再作为 RPC，按静态文件处理返回 404。
-
-### 仅 MQTT，关闭 HTTP
-
-```json
-{
-  "http_enable": false,
   "mqtt_enable": true,
-  "request_topic_map": {"ESP32C3_XXXXXXXXXXXX": "my/device/req"},
-  "broker_list_add": ["broker.emqx.io:1883"],
-  "mqtt_reply_topic": "sys/device/response"
+  "client_id": "c3rpc-xxxxxx"
 }
 ```
 
-### 两者都关闭
+`ESP32C3_XXXXXXXXXXXX` 由 `rpc.machine_id()` 生成：`ESP32C3_` + `machine.unique_id()`（6 字节 MAC）大写十六进制；`client_id` 默认 `c3rpc-` + MAC 后 6 位小写。
 
-```json
-{"http_enable": false, "mqtt_enable": false}
-```
+## 支持的键
 
-不启动网络任务，不占用任务栈与 socket。
+| 键 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `request_topic` | string | 机器 ID | 设备订阅的请求 topic；优先级低于 `topic` / `request_topic_map` |
+| `topic` | string | - | `request_topic` 的别名，优先级更高 |
+| `request_topic_map` | object | - | `{机器ID 或 MAC: topic}`，按当前机器命中时优先级最高 |
+| `mqtt_reply_topic` | string | `sys/device/response` | 回包 topic |
+| `reply_topic` | string | - | `mqtt_reply_topic` 的兼容别名 |
+| `broker_list` | array | 3 个公共 broker | 基础 broker 列表 |
+| `broker_list_add` | array | - | 追加 broker（有 `broker_list` 时合并；只有它时作为基础列表，兼容旧模板） |
+| `broker_list_del` | array | - | 删除 broker（按 host:port 匹配） |
+| `broker_list_no` | object | - | `rpc_config.py` 的屏蔽表，`{"host:port": ["server"/"device"]}` |
+| `key` / `http_key` | string | `-` | HTTP RPC URL 前缀，最长 31 字符 |
+| `http_port` | int | `80` | HTTP 监听端口 1..65535 |
+| `http_enable` | bool | `true` | 是否启动 HTTP/WS |
+| `mqtt_enable` | bool | `true` | 是否启动 MQTT |
+| `client_id` | string | `c3rpc-<mac6>` | MQTT client id，1..31 字符 |
 
-## 热加载
+## broker 规则
 
-通过任意 RPC 通道执行：
+- 条目支持 `"host"`、`"host:port"`、`"[user:pass@]host:port"`、`["host", 1883]`、`{"host": "...", "port": 1883}`；默认端口 1883；用户名密码忽略（仅明文 1883、无认证）
+- 生效顺序：
+  1. 基础列表：有 `broker_list` 用它；否则有 `brokers` 用它；否则只有 `broker_list_add` 时把 `broker_list_add` 当基础列表（兼容旧模板）；都没有用默认 3 个公共 broker
+  2. 若基础列表不是来自 `broker_list_add`，再合并 `broker_list_add`
+  3. 去掉 `broker_list_del`
+  4. 应用 `broker_list_no` 屏蔽
+  5. 去重，超过 `MAX_BROKERS`（当前 5）截断并打印警告；`config_set` 显式超过 5 会直接报错
+- 当前 `MAX_BROKERS=5`：4 个稳定；5 个优化后可连续 10 次 RPC 压测；8 个暂未启用（内存/lwIP 缓冲不足）
+
+## HTTP key 规则
+
+- `key="-"`（默认）：`/-<code>`，兼容旧 `mdot.py`
+- `key="abc"`：`/abc<code>` 或 `/abc/<code>`
+- 最长 31 字符；`key` 会写入 `_active_key` 并立即影响 URL 匹配
+
+## 动态修改示例
 
 ```python
-import mdot; r = mdot.reload()
+# 追加 broker（立即生效并写回 /rpc.json）
+r = rpc.config_set(add_broker='192.168.1.20:1883')
+
+# 删除 broker
+r = rpc.config_set(del_broker='test.mosquitto.org:1883')
+
+# 完整替换
+r = rpc.config_set(broker_list=['192.168.1.20:1883', 'broker.emqx.io:1883'])
+
+# 修改 key / port / 开关
+r = rpc.config_set(key='k9', http_port=8080, mqtt_enable=False)
+
+# 修改 topic / reply
+r = rpc.config_set(request_topic='my/dev', mqtt_reply_topic='my/reply')
+
+# 非法 JSON 强制覆盖
+r = rpc.config_set(force_write=True, key='-', http_port=80)
+
+# 查看当前生效配置
+print(rpc.config_get())
 ```
 
-会重新读取 `/rpc.json` 并应用 HTTP 端口/key 与 MQTT 配置；HTTP 监听端口变化会自动关闭旧 listener 并重新绑定。
+说明：
+
+- `config_set` 写回时保留文件中未知键；写临时文件后 rename；应用失败会尝试回滚文件
+- 修改 `http_port` / `http_enable` / `key`：当前 HTTP 请求会正常返回，随后按新配置监听
+- 修改 broker：未变化的 broker 连接保留；删除/替换的 broker 断开；新增 broker 连接
+- 修改 `request_topic` / `client_id`：所有 MQTT broker 会重连并重新 SUBSCRIBE
+- 如果一次 `config_set` 把当前所有 broker 都替换/删除，本次 MQTT 请求可能收不到回包，建议通过 HTTP 操作或先加后删
