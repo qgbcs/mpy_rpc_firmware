@@ -101,7 +101,7 @@ HTTP 端口/key 变更时，网络任务只关闭监听 socket，不关闭已接
    - `#include "mod_mdot.h"`
    - `soft_reset_exit:` 后调用 `mdot_deinit();`
 4. `boards/sdkconfig.base` 写入 lwIP 配置并清理缓存 sdkconfig
-5. 编译 mpy-cross 与 `ports/esp32`，复制 bin 到 `prebuilt/`
+5. 编译 mpy-cross 与 `ports/esp32`，复制 bin 到仓库根目录 `firmware.bin`
 
 ## 已知限制
 

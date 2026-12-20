@@ -7,7 +7,7 @@
   3. 克隆 ESP-IDF v5.5.2（含子模块），必要时执行 install.sh esp32c3
   4. 复制 src/mod_mdot.c、src/mod_mdot.h、src/rpc.py、src/mdot.py 并自动打补丁
   5. 导出 ESP-IDF 环境，编译 mpy-cross 与 ports/esp32 (ESP32_GENERIC_C3)
-  6. 输出 bin 到 prebuilt/ESP32_GENERIC_C3_rpc_v1.29.0.bin
+  6. 输出 bin 到仓库根目录 firmware.bin
 
 用法：
   python3 build.py
@@ -30,7 +30,7 @@ MP_TAG = "v1.29.0"
 IDF_REPO = "https://github.com/espressif/esp-idf.git"
 IDF_TAG = "v5.5.2"
 BOARD = "ESP32_GENERIC_C3"
-OUT_NAME = "ESP32_GENERIC_C3_rpc_v1.29.0.bin"
+OUT_NAME = "firmware.bin"
 
 # 4~5 个 broker 稳定运行所需的 lwIP 配置（5 broker 最坏 11 sockets，留 1 个余量）
 SDKCONFIG_OVERRIDES = {
@@ -264,7 +264,7 @@ def main(argv=None):
     parser.add_argument("--clean", action="store_true",
                         help="删除 workdir 后从零开始")
     parser.add_argument("--out", default=None,
-                        help="输出 bin 路径（默认 prebuilt/%s）" % OUT_NAME)
+                        help="输出 bin 路径（默认仓库根目录 %s）" % OUT_NAME)
     args = parser.parse_args(argv)
 
     if os.name == "nt":
@@ -292,7 +292,7 @@ def main(argv=None):
     built = mp_dir / "ports" / "esp32" / ("build-" + BOARD) / "micropython.bin"
     if not built.exists():
         raise SystemExit("编译完成但找不到输出: %s" % built)
-    out = Path(args.out).expanduser().resolve() if args.out else repo_root / "prebuilt" / OUT_NAME
+    out = Path(args.out).expanduser().resolve() if args.out else repo_root / OUT_NAME
     out.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(built, out)
     size = out.stat().st_size

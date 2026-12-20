@@ -10,7 +10,7 @@ ESP32-C3 / MicroPython v1.29.0 固件内置 **HTTP + WebSocket + MQTT RPC**（C 
 - 未知 JSON 键忽略；非法 JSON 降级启动，不阻塞主流程
 - 模块名：`import rpc`（旧 `import mdot` 保留兼容别名）
 
-完整模块 API 与示例见 [docs/MODULE.md](docs/MODULE.md)，配置键见 [docs/CONFIG.md](docs/CONFIG.md)，架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+完整模块 API 与示例见 [docs/MODULE.md](docs/MODULE.md)，配置键见 [docs/CONFIG.md](docs/CONFIG.md)，架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，内存实测记录见 [docs/FIRMWARE_MEMORY_REPORT.md](docs/FIRMWARE_MEMORY_REPORT.md)，应用代码见 [apps/esp32c3_midea/README.md](apps/esp32c3_midea/README.md)。
 
 ## 一键构建
 
@@ -34,11 +34,11 @@ python3 build.py --workdir ~/.cache/mpy_rpc_firmware --jobs 16
 4. 补丁 `ports/esp32/main.c`（include `mod_mdot.h`，`soft_reset_exit` 调用 `mdot_deinit()`）
 5. 更新 `boards/sdkconfig.base` 的 lwIP 配置（`MAX_SOCKETS=12`、`MAX_ACTIVE_TCP=16`、`TCP_SND_BUF/WND=2920`），必要时清理缓存重新生成 sdkconfig
 6. 编译 mpy-cross 与 `ESP32_GENERIC_C3`
-7. 输出到 `prebuilt/ESP32_GENERIC_C3_rpc_v1.29.0.bin` 并打印大小/sha256
+7. 输出到仓库根目录 `firmware.bin` 并打印大小/sha256
 
 ## 预编译固件与可复现性
 
-- 仓库根目录 `firmware.bin` 与 `prebuilt/ESP32_GENERIC_C3_rpc_v1.29.0.bin` 相同，便于直接下载
+- 仓库根目录 `firmware.bin` 是仓库内唯一固件 bin，便于直接下载
 - 本次构建大小 1,715,440 字节，sha256 `2def1650d696d09282efcb0559d86725cc7e26728e80adaa03a605247a8bb414`
 - `build.py` 已启用 `CONFIG_APP_REPRODUCIBLE_BUILD=y` 和固定 `SOURCE_DATE_EPOCH`（2026-01-01 UTC），但**不同机器/不同源码目录/不同工具链版本编译出的 bin 不保证字节完全一致**：
   - 实测同机不同源码目录构建，除 ESP-IDF app descriptor 的 ELF SHA256（32 字节）和镜像尾部 SHA256（32 字节）外，其余字节完全一致（功能一致）
@@ -48,8 +48,6 @@ python3 build.py --workdir ~/.cache/mpy_rpc_firmware --jobs 16
 
 ```bash
 # 只更新应用（保留文件系统）
-python -m esptool --port COM10 --baud 921600 write-flash 0x10000 prebuilt/ESP32_GENERIC_C3_rpc_v1.29.0.bin
-# 或直接使用根目录固件
 python -m esptool --port COM10 --baud 921600 write-flash 0x10000 firmware.bin
 ```
 
@@ -126,15 +124,28 @@ client_mqtt.rpc(
 - 静态配置缓冲：最多 5 个 broker；`MDOT_HOST_LEN=48`；`MDOT_SCRATCH_SIZE=1024`
 - 8 个 broker 实测会因 IDF 堆/lwIP 缓冲不足出现网络任务阻塞 15~40 秒、broker 掉线重连；需要进一步降低 lwIP 缓冲/静态内存或改变回包策略后再启用
 
+## 应用：美的空调 BLE（apps/esp32c3_midea）
+
+原 `esp32c3_midea` 项目已合并到 `apps/esp32c3_midea/`，与固件内置 `rpc` 配合使用：
+
+- `apps/esp32c3_midea/device/`：设备端源码（`feature_midea.py`、`blescan.py`、`midea_diag.py`）
+- `apps/esp32c3_midea/prebuilt/`：可选预编译 `.mpy`（`feature_midea.mpy`、`midea_diag.mpy`）
+- `apps/esp32c3_midea/web/`：网页控制台 `midea.html`（部署时复制为设备 `/index.html`）
+- `apps/esp32c3_midea/legacy/`：旧独立 HTTP RPC 实现（`mdot.py`、`main.py`、`http_rpc.py`），仅作参考；使用本固件时由 `rpc` 取代
+
+详见 [apps/esp32c3_midea/README.md](apps/esp32c3_midea/README.md)。
+
 ## 目录结构
 
 ```
 build.py / build.sh       # 一键构建
+firmware.bin              # 仓库内唯一预编译固件（根目录）
 src/mod_mdot.c / .h       # C 模块 _mdot：网络任务、HTTP/WS/MQTT、job 调度
 src/rpc.py                # 冻结模块 rpc：rpc.json、config_set、Python API
 src/mdot.py               # 旧模块名兼容别名
 docs/MODULE.md            # rpc 模块完整文档与示例
 docs/CONFIG.md            # rpc.json 配置参考
 docs/ARCHITECTURE.md      # 架构、内存、并发模型
-prebuilt/                 # 预编译固件
+docs/FIRMWARE_MEMORY_REPORT.md  # 内存实测记录
+apps/esp32c3_midea/       # 美的空调 BLE 应用（设备代码 / 网页 / 兼容旧版）
 ```

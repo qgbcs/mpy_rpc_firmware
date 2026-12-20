@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>美的空调 · ESP32-C3</title>
+<style>
+  :root{
+    --bg:#f5f6f8; --card:#fff; --ink:#1f2937; --muted:#6b7280; --line:#e8ebf0;
+    --accent:#1a73e8; --ok:#0f9d58; --warn:#d93025; --soft:#f1f3f5;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font:14px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+  header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;
+         padding:12px 16px;background:var(--card);border-bottom:1px solid var(--line);
+         position:sticky;top:0;z-index:5}
+  header .title{font-weight:600;font-size:16px;margin-right:auto}
+  #dot{width:9px;height:9px;border-radius:50%;background:var(--muted);display:inline-block}
+  #dot.on{background:var(--ok)} #dot.wait{background:#f9ab00}
+  input[type=text],input[type=number]{border:1px solid var(--line);border-radius:8px;
+       padding:7px 10px;font:inherit;background:#fff;color:inherit}
+  button{border:1px solid var(--line);background:var(--soft);color:var(--ink);
+       border-radius:9px;padding:8px 12px;font:inherit;cursor:pointer}
+  button:hover{border-color:#d5d9e0}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  main{max-width:980px;margin:0 auto;padding:14px 14px 60px;
+       display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+  .card h2{margin:0 0 10px;font-size:14px;color:var(--muted);font-weight:600;
+           letter-spacing:.4px;text-transform:uppercase}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .row + .row{margin-top:10px}
+  .kv{display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px dashed var(--line)}
+  .kv:last-child{border-bottom:0}
+  .kv b{font-weight:600}
+  .temp{font-size:44px;font-weight:600;letter-spacing:-1px;line-height:1}
+  .temp small{font-size:16px;color:var(--muted);font-weight:400}
+  .chips{display:flex;gap:6px;flex-wrap:wrap}
+  .chip{padding:7px 12px;border-radius:999px;border:1px solid var(--line);
+        background:#fff;cursor:pointer;font-size:13px}
+  .chip.on{background:var(--accent);border-color:var(--accent);color:#fff}
+  .dev{display:flex;gap:8px;align-items:center;padding:8px;border:1px solid var(--line);
+       border-radius:10px;margin-bottom:8px}
+  .dev .mac{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+  .dev .rssi{color:var(--muted);font-size:12px}
+  #log{height:150px;overflow:auto;background:#0f172a;color:#cbd5e1;border-radius:10px;
+       padding:10px;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap}
+  .muted{color:var(--muted);font-size:12px}
+  .err{color:var(--warn)}
+</style>
+</head>
+<body>
+<header>
+  <span id="dot"></span>
+  <span class="title">美的空调 · ESP32-C3</span>
+  <input id="base" type="text" size="26" placeholder="http://192.168.1.100">
+  <button id="save">保存地址</button>
+  <button id="scan" class="primary">扫描空调</button>
+</header>
+
+<main>
+  <section class="card">
+    <h2>状态</h2>
+    <div class="row" style="justify-content:space-between">
+      <div class="temp"><span id="temp">--</span><small>℃</small></div>
+      <div class="row">
+        <button id="powerOn" class="primary">开机</button>
+        <button id="powerOff">关机</button>
+      </div>
+    </div>
+    <div class="row" style="margin-top:6px">
+      <button id="minus">－</button>
+      <span id="tempNow" class="muted">--</span>
+      <button id="plus">＋</button>
+      <button id="refresh">刷新</button>
+      <button id="disconnect">断开</button>
+    </div>
+    <div style="margin-top:10px">
+      <div class="kv"><span>模式</span><b id="s-mode">--</b></div>
+      <div class="kv"><span>风速</span><b id="s-fan">--</b></div>
+      <div class="kv"><span>室内 / 室外</span><b id="s-temp">--</b></div>
+      <div class="kv"><span>摆风 上下 / 左右</span><b id="s-swing">--</b></div>
+      <div class="kv"><span>固定角度 上下 / 左右</span><b id="s-angle">--</b></div>
+      <div class="kv"><span>设备</span><b id="s-dev">--</b></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>模式 / 风速</h2>
+    <div class="chips" id="modes"></div>
+    <div class="chips" id="fans" style="margin-top:10px"></div>
+    <h2 style="margin-top:16px">摆风</h2>
+    <div class="row">
+      <button id="swingUd">上下摆风</button>
+      <button id="swingLr">左右摆风</button>
+      <button id="screen">屏显切换</button>
+    </div>
+    <h2 style="margin-top:16px">固定风向</h2>
+    <div class="chips" id="angleUd"></div>
+    <div class="chips" id="angleLr" style="margin-top:8px"></div>
+  </section>
+
+  <section class="card">
+    <h2>功能开关</h2>
+    <div class="chips" id="features"></div>
+    <h2 style="margin-top:16px">定时（分钟后）</h2>
+    <div class="row">
+      <input id="minutes" type="number" min="1" value="60" style="width:90px">
+      <button id="timingOff">定时关机</button>
+      <button id="timingOn">定时开机</button>
+      <button id="timingClear">取消</button>
+    </div>
+    <div class="muted" id="s-timing" style="margin-top:8px">--</div>
+  </section>
+
+  <section class="card">
+    <h2>设备</h2>
+    <div id="devices" class="muted">点右上角“扫描空调”。</div>
+    <div class="row" style="margin-top:8px">
+      <button id="clearAuto">清除自动连接</button>
+      <span class="muted" id="s-auto"></span>
+    </div>
+  </section>
+
+  <section class="card" style="grid-column:1/-1">
+    <h2>日志</h2>
+    <div id="log"></div>
+  </section>
+</main>
+
+<script>
+const LS_KEY = 'midea_c3_base';
+const baseInput = document.getElementById('base');
+baseInput.value = localStorage.getItem(LS_KEY) || 'http://192.168.1.100';
+
+const MODES = [['auto','自动'],['cool','制冷'],['dry','除湿'],['heat','制热'],
+               ['fan','送风'],['smart_dry','智干燥']];
+const FANS  = [['low','低'],['mid','中'],['high','高'],['full','强劲'],['auto','自动']];
+const FEATURES = [
+  ['against_cool','防直吹'],['auto_against_cool','自动防直吹'],['no_wind_sense','无风感'],
+  ['prevent_super_cool','防过冷'],['self_clean','自清洁'],['sleep','舒睡'],
+  ['turbo','强劲'],['power_save','省电'],['eco','节能'],['elec_heat','电辅热'],
+  ['natural_wind','自然风'],['buzzer','蜂鸣']
+];
+const ANGLES = [[1,'1段'],[25,'2段'],[50,'3段'],[75,'4段'],[100,'5段']];
+
+let state = null;
+let busy = false;
+let pollTimer = null;
+let lastLog = '';
+let lastError = '';
+
+function logLine(text){
+  const box = document.getElementById('log');
+  const stamp = new Date().toTimeString().slice(0,8);
+  box.textContent += `[${stamp}] ${text}\n`;
+  box.scrollTop = box.scrollHeight;
+}
+
+function setDot(kind){
+  const dot = document.getElementById('dot');
+  dot.className = kind || '';
+}
+
+async function rpc(code, quiet){
+  const base = baseInput.value.replace(/\/+$/, '');
+  const url = base + '/-r=' + encodeURIComponent(code);
+  const response = await fetch(url, {cache:'no-store'});
+  const text = await response.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch(e) { data = null; }
+  if (!quiet) logLine(`${code} → ${(text||'').slice(0,160)}`);
+  if (data === null) throw new Error(text || '不是 JSON 返回');
+  return data;
+}
+
+function applyState(s){
+  state = s || state;
+  if (!s) return;
+  const connected = s.connection === 'connected';
+  setDot(connected ? 'on' : (s.connection === 'connecting' ? 'wait' : ''));
+  document.getElementById('temp').textContent = s.power ? (s.temperature ?? '--') : '--';
+  document.getElementById('tempNow').textContent = `${s.temperature ?? '--'}℃`;
+  document.getElementById('s-mode').textContent = labelOf(MODES, s.mode);
+  document.getElementById('s-fan').textContent = labelOf(FANS, s.fan);
+  document.getElementById('s-temp').textContent =
+      `${s.indoor == null ? '--' : s.indoor}℃ / ${s.outdoor == null ? '--' : s.outdoor}℃`;
+  document.getElementById('s-swing').textContent =
+      `${s.up_down ? '摆' : '停'} / ${s.left_right ? '摆' : '停'}`;
+  const ud = (s.angle_ud && s.angle_ud.cur != null) ? s.angle_ud.cur : '--';
+  const lr = (s.angle_lr && s.angle_lr.cur != null) ? s.angle_lr.cur : '--';
+  document.getElementById('s-angle').textContent = `${ud} / ${lr}`;
+  document.getElementById('s-dev').textContent = s.device || s.address || '--';
+  document.getElementById('s-timing').textContent = s.timing && s.timing.kind
+      ? `${s.timing.kind === 'off' ? '关机' : '开机'} ${s.timing.minutes} 分钟后`
+      : '无定时';
+  paintChips('modes', MODES, s.mode);
+  paintChips('fans', FANS, s.fan);
+  paintChips('angleUd', ANGLES, ud);
+  paintChips('angleLr', ANGLES, lr);
+  paintFeatures(s);
+  renderDevices(s.devices || []);
+  if (s.error && s.error !== lastError) { lastError = s.error; logLine('设备错误: ' + s.error); }
+  if (!s.error) lastError = '';
+  const tail = (s.logs && s.logs.length) ? s.logs[s.logs.length-1] : '';
+  if (tail && tail !== lastLog) { lastLog = tail; logLine('... ' + tail); }
+}
+
+function labelOf(table, value){
+  for (const [key, text] of table) if (key === value) return text;
+  return value || '--';
+}
+
+function paintChips(id, table, current){
+  const box = document.getElementById(id);
+  box.innerHTML = '';
+  for (const [key, text] of table){
+    const chip = document.createElement('span');
+    chip.className = 'chip' + (key === current ? ' on' : '');
+    chip.textContent = text;
+    chip.onclick = () => id === 'modes' ? run(`midea.mode('${key}')`)
+                    : id === 'fans' ? run(`midea.fan('${key}')`)
+                    : run(`midea.wind_angle('${id === 'angleUd' ? 'ud' : 'lr'}', ${key})`);
+    box.appendChild(chip);
+  }
+}
+
+function paintFeatures(s){
+  const box = document.getElementById('features');
+  box.innerHTML = '';
+  const props = s.props || {};
+  for (const [name, text] of FEATURES){
+    const chip = document.createElement('span');
+    let active = false;
+    if (name === 'against_cool') active = Number(props['42/00'] || 0) > 0;
+    else if (name === 'auto_against_cool') active = Number(props['26/02'] || 0) > 0;
+    else if (name === 'no_wind_sense') active = Number(props['18/00'] || 0) > 0;
+    else if (name === 'prevent_super_cool') active = Number(props['49/00'] || 0) > 0;
+    else if (name === 'self_clean') active = Number(props['39/00'] || 0) > 0;
+    else active = !!s[name];
+    chip.className = 'chip' + (active ? ' on' : '');
+    chip.textContent = text;
+    chip.onclick = () => run(`midea.feature('${name}')`);
+    box.appendChild(chip);
+  }
+}
+
+function renderDevices(devices){
+  const box = document.getElementById('devices');
+  if (!devices.length){ box.innerHTML = '<span class="muted">暂无设备，点“扫描空调”。</span>'; return; }
+  box.innerHTML = '';
+  for (const dev of devices){
+    const row = document.createElement('div');
+    row.className = 'dev';
+    row.innerHTML = `<span class="mac">${dev.address}</span>
+      <span class="rssi">${dev.rssi} dBm</span>
+      <span style="margin-left:auto"></span>`;
+    const connect = document.createElement('button');
+    connect.textContent = '连接';
+    connect.onclick = () => run(`midea.connect('${dev.address}')`, 30000);
+    const star = document.createElement('button');
+    star.textContent = '☆';
+    star.title = '设为自动连接';
+    star.onclick = () => run(`midea.set_auto('${dev.address}')`);
+    row.appendChild(connect);
+    row.appendChild(star);
+    box.appendChild(row);
+  }
+}
+
+async function run(code, timeout){
+  if (busy) { logLine('上一条命令还没完成，稍等'); return; }
+  busy = true;
+  setDot('wait');
+  try {
+    const data = await rpc(code);
+    if (data && data.state) applyState(data.state);
+    else if (data && data.devices) renderDevices(data.devices);
+    if (data && data.ok === false) logLine('失败: ' + (data.error || '未知错误'));
+  } catch (error) {
+    logLine('请求异常: ' + error.message);
+  } finally {
+    busy = false;
+    schedulePoll(400);
+  }
+}
+
+function schedulePoll(delay){
+  if (pollTimer) clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, delay || 2500);
+}
+
+async function poll(){
+  if (busy) { schedulePoll(1200); return; }
+  try {
+    const data = await rpc('midea.state()', true);
+    applyState(data);
+  } catch (error) {
+    setDot('');
+    logLine('状态获取失败: ' + error.message);
+  }
+  schedulePoll(2500);
+}
+
+document.getElementById('save').onclick = () => {
+  localStorage.setItem(LS_KEY, baseInput.value.replace(/\/+$/, ''));
+  logLine('地址已保存: ' + baseInput.value);
+  poll();
+};
+document.getElementById('scan').onclick   = () => run('midea.scan(8)', 30000);
+document.getElementById('refresh').onclick = () => run('midea.refresh()', 20000);
+document.getElementById('disconnect').onclick = () => run('midea.disconnect()');
+document.getElementById('powerOn').onclick = () => run('midea.power(1)');
+document.getElementById('powerOff').onclick = () => run('midea.power(0)');
+document.getElementById('minus').onclick = () => stepTemp(-0.5);
+document.getElementById('plus').onclick  = () => stepTemp(0.5);
+document.getElementById('swingUd').onclick = () =>
+  run(`midea.swing(${state && state.up_down ? 0 : 1}, ${state && state.left_right ? 1 : 0})`);
+document.getElementById('swingLr').onclick = () =>
+  run(`midea.swing(${state && state.up_down ? 1 : 0}, ${state && state.left_right ? 0 : 1})`);
+document.getElementById('screen').onclick = () => run('midea.screen_led()', 20000);
+document.getElementById('timingOff').onclick = () =>
+  run(`midea.timing('off', ${Number(document.getElementById('minutes').value) || 60})`);
+document.getElementById('timingOn').onclick = () =>
+  run(`midea.timing('on', ${Number(document.getElementById('minutes').value) || 60})`);
+document.getElementById('timingClear').onclick = () => run("midea.timing('clear')");
+document.getElementById('clearAuto').onclick = () => run('midea.clear_auto()');
+
+function stepTemp(delta){
+  const current = state && state.temperature ? Number(state.temperature) : 26;
+  const target = Math.max(16, Math.min(30, Math.round((current + delta) * 2) / 2));
+  run(`midea.temperature(${target})`);
+}
+
+logLine('页面就绪：先填设备地址（ESP32-C3 的 IP），再点“扫描空调”。');
+poll();
+</script>
+</body>
+</html>

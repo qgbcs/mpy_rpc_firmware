@@ -88,18 +88,18 @@ broker 条目格式：`"host"`、`"host:port"`、`"[user:pass@]host:port"`、`["
 
 ```bash
 # GET /-<code>，默认 key='-'
-curl 'http://192.168.1.150/-r=rpc.config_get()'
+curl 'http://192.168.1.100/-r=rpc.config_get()'
 
 # 添加 broker（立即生效并保存到 /rpc.json）
-curl --get 'http://192.168.1.150/-' \
+curl --get 'http://192.168.1.100/-' \
   --data-urlencode 'r=rpc.config_set(add_broker="192.168.1.20:1883")'
 
 # 修改 key/http_port/mqtt_enable（当前 HTTP 请求仍会正常返回）
-curl --get 'http://192.168.1.150/-' \
+curl --get 'http://192.168.1.100/-' \
   --data-urlencode 'r=rpc.config_set(key="k9", http_port=8080, mqtt_enable=False)'
 
 # 之后用新端口和 key
-curl --get 'http://192.168.1.150:8080/k9' \
+curl --get 'http://192.168.1.100:8080/k9' \
   --data-urlencode 'r=rpc.config_get()'
 ```
 
@@ -108,7 +108,7 @@ Python：
 ```python
 import requests, urllib.parse
 code = "r=rpc.config_set(add_broker='192.168.1.20:1883')"
-print(requests.get('http://192.168.1.150/-' + urllib.parse.quote(code), timeout=5).text)
+print(requests.get('http://192.168.1.100/-' + urllib.parse.quote(code), timeout=5).text)
 ```
 
 ### 3.2 MQTT RPC 调用（`client_mqtt.rpc`）
