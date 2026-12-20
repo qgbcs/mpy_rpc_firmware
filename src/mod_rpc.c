@@ -658,10 +658,17 @@ static uint64_t now_unix_ms(void) {
     return (sec + 946684800ULL) * 1000ULL + (mono % 1000ULL);
 }
 
+static size_t mqtt_put_varint(uint8_t *buf, uint32_t v);
+
+/* 在 job->data 内预留 MQTT PUBLISH 头 + topic 的前缀空间，构建 JSON 回包后
+ * 直接拼成完整 PUBLISH 包并搬回缓冲区开头，后续只需一次 send 发出。
+ * 旧的 >512 字节多段发送在 WiFi 抖动/低内存时会超时并触发 mqtt_broker_fail。 */
 static void build_mqtt_response(rpc_job_t *job, const char *req_id, int ok,
     const char *result, const char *err) {
-    char *out = job->data;
-    size_t cap = RPC_JOB_DATA;
+    size_t tl = strlen(job->aux);
+    size_t headroom = 8 + 2 + tl;   /* 固定头最多 1+4 字节，再加 topic 长度 + topic 及余量 */
+    char *out = job->data + headroom;
+    size_t cap = RPC_JOB_DATA - headroom;
     size_t pos = 0;
     uint64_t ms = now_unix_ms();
 
@@ -692,7 +699,22 @@ static void build_mqtt_response(rpc_job_t *job, const char *req_id, int ok,
         ? g_brokers[job->broker].host : "";
     buf_append_escaped(out, cap - 8, &pos, from, strlen(from));
     buf_append(out, cap, &pos, "\"}");
-    job->data_len = (uint32_t)pos;
+
+    /* 在 JSON 前面拼 MQTT PUBLISH 固定头 + topic */
+    uint32_t rem = (uint32_t)(2 + tl + pos);
+    uint8_t vh[5];
+    size_t vhlen = mqtt_put_varint(vh, rem);
+    size_t prelen = 1 + vhlen + 2 + tl;
+    size_t start = headroom - prelen;
+    uint8_t *p = (uint8_t *)job->data + start;
+    *p++ = 0x30;
+    memcpy(p, vh, vhlen); p += vhlen;
+    *p++ = (uint8_t)(tl >> 8);
+    *p++ = (uint8_t)(tl & 0xff);
+    if (tl > 0) { memcpy(p, job->aux, tl); p += tl; }
+    size_t total = prelen + pos;
+    memmove(job->data, job->data + start, total);
+    job->data_len = (uint32_t)total;
 }
 
 static char g_scratch[RPC_SCRATCH_SIZE];
@@ -1061,32 +1083,11 @@ static int mqtt_send_puback(int bi, uint16_t pid) {
     return mqtt_send_packet(b->fd, pkt, 4);
 }
 
-static int mqtt_send_publish(int bi, const char *topic, const uint8_t *payload, size_t plen) {
+/* MQTT PUBLISH 整包已在 job->data 中拼好，这里只做一次 send。 */
+static int mqtt_send_publish(int bi, const uint8_t *pkt, size_t len) {
     rpc_broker_t *b = &g_brokers[bi];
-    size_t tl = strlen(topic);
-    uint32_t rem = (uint32_t)(2 + tl + plen);
-    uint8_t hdr[8];
-    size_t hlen = 0;
-    hdr[hlen++] = 0x30;
-    hlen += mqtt_put_varint(hdr + hlen, rem);
     b->last_tx = now_ms();
-    /* 常见回包很小：合并成一次 send，避免多段 send 各自等待超时把网络任务卡住 */
-    size_t total = hlen + 2 + tl + plen;
-    if (total <= 512) {
-        uint8_t tmp[512];
-        size_t pos = 0;
-        memcpy(tmp + pos, hdr, hlen); pos += hlen;
-        tmp[pos++] = (uint8_t)(tl >> 8); tmp[pos++] = (uint8_t)(tl & 0xff);
-        memcpy(tmp + pos, topic, tl); pos += tl;
-        if (plen > 0) { memcpy(tmp + pos, payload, plen); pos += plen; }
-        return sock_send_all(b->fd, tmp, pos, 250) == 0 ? 0 : -1;
-    }
-    if (sock_send_all(b->fd, hdr, hlen, 250) != 0) return -1;
-    uint8_t tlen[2] = {(uint8_t)(tl >> 8), (uint8_t)(tl & 0xff)};
-    if (sock_send_all(b->fd, tlen, 2, 250) != 0) return -1;
-    if (sock_send_all(b->fd, topic, tl, 250) != 0) return -1;
-    if (plen > 0 && sock_send_all(b->fd, payload, plen, 250) != 0) return -1;
-    return 0;
+    return sock_send_all(b->fd, pkt, len, 1000) == 0 ? 0 : -1;
 }
 
 static void mqtt_broker_close(int bi) {
@@ -1193,7 +1194,7 @@ static void handle_done_jobs(void) {
             if (!job->dup && job->data_len > 0 && job->aux[0]) {
                 for (int bi = 0; bi < RPC_MAX_BROKERS; bi++) {
                     if (g_brokers[bi].state == MQ_READY) {
-                        if (mqtt_send_publish(bi, job->aux,
+                        if (mqtt_send_publish(bi,
                                 (const uint8_t *)job->data, job->data_len) != 0) {
                             mqtt_broker_fail(bi);
                         }
