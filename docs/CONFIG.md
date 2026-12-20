@@ -59,7 +59,7 @@
 
 ## HTTP key 规则
 
-- `key="-"`（默认）：`/-<code>`，兼容旧 `mdot.py`
+- `key="-"`（默认）：`/-<code>`
 - `key="abc"`：`/abc<code>` 或 `/abc/<code>`
 - 最长 31 字符；`key` 会写入 `_active_key` 并立即影响 URL 匹配
 

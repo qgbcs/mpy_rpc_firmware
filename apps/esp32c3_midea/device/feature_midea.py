@@ -1100,7 +1100,7 @@ class BleLink:
         if bluetooth is None:
             self.engine.set_error("error")
             return None
-        # 说明：BLE 控制器要一块 ~32KB 连续内部内存，必须早于 WiFi/mdot 初始化
+        # 说明：BLE 控制器要一块 ~32KB 连续内部内存，必须早于 WiFi/rpc 初始化
         # （否则 BLE assert emi.c 164 直接硬复位）。boot.py 里已经先调用了
         # prepare()，这里只是兜底。
         try:

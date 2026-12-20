@@ -92,14 +92,13 @@
 
 ## 4. 实现要点与源码
 
-源码位于仓库 `src/`（当前版本已改为 `rpc.py` + `mod_mdot.c`，旧 `mdot.py` 仅作兼容别名）：
+源码位于仓库 `src/`（当前版本为 `rpc.py` + `mod_mdot.c`）：
 
 - `mod_mdot.c`：C 模块 `_mdot`，独立 FreeRTOS 任务跑 HTTP/WS/MQTT 网络 I/O，不直接调用 MicroPython API；
   exec、VFS 文件读取、`ws_handler` 通过 `mp_sched_schedule_node()` 回到 MicroPython 主任务执行，保证 BLE/单线程语义安全。
 - `mod_mdot.h`：`mdot_deinit()` 声明，soft reset 时清理任务/套接字。
 - `rpc.py`：冻结模块 `rpc`，负责 `/rpc.json`、`config_set/config_get` 和 HTTP/WS/MQTT 启动；
   暴露 `run/stop/stat/reset_stat/ws_send_all/mqtt_start/ws_handler` 等。
-- `mdot.py`：旧模块名兼容别名，内部转发到 `rpc`。
 
 静态缓冲区（约 12.2KB `.bss`）：
 - 2 个 job（每个 `data[2048] + aux[160]`）、`g_scratch[2048]`、`g_http_buf[2048]`、`g_ws_buf[1024]`、
@@ -108,7 +107,7 @@
 
 ### 构建集成
 
-1. 将 `mod_mdot.c`、`mod_mdot.h` 放到 `ports/esp32/`，`mdot.py` 放到 `ports/esp32/modules/`。
+1. 将 `mod_mdot.c`、`mod_mdot.h` 放到 `ports/esp32/`，`rpc.py` 放到 `ports/esp32/modules/`。
 2. `ports/esp32/esp32_common.cmake` 的 `MICROPY_SOURCE_PORT` 加入 `mod_mdot.c`。
 3. `ports/esp32/main.c` include `mod_mdot.h`，在 `soft_reset_exit:` 后调用 `mdot_deinit();`。
 4. `export IDF_PATH=/root/esp-idf IDF_PATH_FORCE=1 && . /root/esp-idf/export.sh` 后
@@ -150,8 +149,8 @@ python -m esptool --port COM10 --baud 921600 write-flash 0x10000 firmware.bin
 https://github.com/qgbcs/mpy_rpc_firmware
 
 - 最新固件（rpc 模块版）：仓库根目录 `firmware.bin`（仓库内唯一固件 bin）
-  （1,715,440 字节，sha256 `2def1650d696d09282efcb0559d86725cc7e26728e80adaa03a605247a8bb414`）
-- 模块改名 `rpc`（`import rpc`，旧 `import mdot` 兼容），新增 `rpc.config_set(**ka)` 运行时动态配置并写回 `/rpc.json`
+  （1,715,168 字节，sha256 `6accf6da04e73e779b884f4382654b2b8dcf0200741927bd54a7cfc9d3af48f9`）
+- 模块名统一为 `rpc`（`import rpc`），新增 `rpc.config_set(**ka)` 运行时动态配置并写回 `/rpc.json`
 - broker 上限 5：实测 4 稳定、5 优化后连续 10 次 RPC 压测稳定；8 仍因内存/lwIP 缓冲不足未启用
 - lwIP 配置：MAX_SOCKETS=12、MAX_ACTIVE_TCP=16、TCP_SND_BUF/WND=2920；网络任务栈 3584 字节（ESP-IDF `xTaskCreate` 栈深度单位是字节）
 - 资源占用最新实测见仓库根目录 `README.md` 的“资源占用”表：4/5 broker 连续 RPC 后仍剩约 45~51KB 总空闲，高于旧固件 BLE 连接后的 3~8KB。

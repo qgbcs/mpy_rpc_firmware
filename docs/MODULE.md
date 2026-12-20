@@ -1,6 +1,6 @@
 # rpc 模块完整文档
 
-固件冻结模块名：`rpc`（旧名 `mdot` 保留为兼容别名，内部 C 模块仍叫 `_mdot`）。
+固件冻结模块名：`rpc`（唯一模块名）。
 
 `import rpc` 时会自动读取 `/rpc.json`，首次缺失自动创建，然后启动 HTTP/WS/MQTT 服务。RPC 代码在模块 globals 中执行，因此可以直接使用 `rpc`、`json`、`machine`、`network`、`esp32`、`Midea`/`M`（若 `feature_midea` 已导入）等名字。
 
@@ -14,8 +14,6 @@ import rpc
 # 可选：接管 WebSocket 消息
 # rpc.ws_handler = lambda data: rpc.ws_send_all(b'echo:' + data)
 ```
-
-兼容旧代码：`import mdot` 仍可用，内部转发到 `rpc`。
 
 ## 2. 配置 API
 

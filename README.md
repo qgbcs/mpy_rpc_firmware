@@ -1,6 +1,6 @@
 # mpy_rpc_firmware
 
-ESP32-C3 / MicroPython v1.29.0 固件内置 **HTTP + WebSocket + MQTT RPC**（C 模块 `_mdot` + 冻结 Python 模块 `rpc`），用于替代原来的 `mdot.py`（asyncio 版本），把 HTTP/WS/MQTT 服务固化进固件，降低 Python 堆占用。
+ESP32-C3 / MicroPython v1.29.0 固件内置 **HTTP + WebSocket + MQTT RPC**（C 网络模块 + 冻结 Python 模块 `rpc`），把 HTTP/WS/MQTT 服务固化进固件，降低 Python 堆占用。
 
 - 首次运行自动创建 `/rpc.json`
 - 默认 topic 自动取机器 ID：`ESP32C3_<MAC>`
@@ -8,7 +8,7 @@ ESP32-C3 / MicroPython v1.29.0 固件内置 **HTTP + WebSocket + MQTT RPC**（C 
 - 支持 `key`、`http_port`、`http_enable`、`mqtt_enable`
 - 运行时动态配置：`rpc.config_set(**ka)` 合并更新、写回 `/rpc.json`、立即热应用
 - 未知 JSON 键忽略；非法 JSON 降级启动，不阻塞主流程
-- 模块名：`import rpc`（旧 `import mdot` 保留兼容别名）
+- 模块名：`import rpc`（唯一模块名）
 
 完整模块 API 与示例见 [docs/MODULE.md](docs/MODULE.md)，配置键见 [docs/CONFIG.md](docs/CONFIG.md)，架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，内存实测记录见 [docs/FIRMWARE_MEMORY_REPORT.md](docs/FIRMWARE_MEMORY_REPORT.md)，应用代码见 [apps/esp32c3_midea/README.md](apps/esp32c3_midea/README.md)。
 
@@ -29,7 +29,7 @@ python3 build.py --workdir ~/.cache/mpy_rpc_firmware --jobs 16
 构建脚本会：
 
 1. 复制 `src/mod_mdot.c`、`src/mod_mdot.h` 到 `ports/esp32/`
-2. 复制 `src/rpc.py`、`src/mdot.py` 到 `ports/esp32/modules/`
+2. 复制 `src/rpc.py` 到 `ports/esp32/modules/`
 3. 补丁 `ports/esp32/esp32_common.cmake`（加入 `mod_mdot.c`）
 4. 补丁 `ports/esp32/main.c`（include `mod_mdot.h`，`soft_reset_exit` 调用 `mdot_deinit()`）
 5. 更新 `boards/sdkconfig.base` 的 lwIP 配置（`MAX_SOCKETS=12`、`MAX_ACTIVE_TCP=16`、`TCP_SND_BUF/WND=2920`），必要时清理缓存重新生成 sdkconfig
@@ -39,7 +39,7 @@ python3 build.py --workdir ~/.cache/mpy_rpc_firmware --jobs 16
 ## 预编译固件与可复现性
 
 - 仓库根目录 `firmware.bin` 是仓库内唯一固件 bin，便于直接下载
-- 本次构建大小 1,715,440 字节，sha256 `2def1650d696d09282efcb0559d86725cc7e26728e80adaa03a605247a8bb414`
+- 本次构建大小 1,715,168 字节，sha256 `6accf6da04e73e779b884f4382654b2b8dcf0200741927bd54a7cfc9d3af48f9`
 - `build.py` 已启用 `CONFIG_APP_REPRODUCIBLE_BUILD=y` 和固定 `SOURCE_DATE_EPOCH`（2026-01-01 UTC），但**不同机器/不同源码目录/不同工具链版本编译出的 bin 不保证字节完全一致**：
   - 实测同机不同源码目录构建，除 ESP-IDF app descriptor 的 ELF SHA256（32 字节）和镜像尾部 SHA256（32 字节）外，其余字节完全一致（功能一致）
   - 跨机器时编译器/ESP-IDF/MicroPython 版本、调试路径等都可能不同，请以 sha256 和功能测试为准
@@ -142,7 +142,6 @@ build.py / build.sh       # 一键构建
 firmware.bin              # 仓库内唯一预编译固件（根目录）
 src/mod_mdot.c / .h       # C 模块 _mdot：网络任务、HTTP/WS/MQTT、job 调度
 src/rpc.py                # 冻结模块 rpc：rpc.json、config_set、Python API
-src/mdot.py               # 旧模块名兼容别名
 docs/MODULE.md            # rpc 模块完整文档与示例
 docs/CONFIG.md            # rpc.json 配置参考
 docs/ARCHITECTURE.md      # 架构、内存、并发模型

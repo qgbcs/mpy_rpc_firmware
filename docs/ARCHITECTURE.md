@@ -3,7 +3,7 @@
 ## 总览
 
 ```
-boot.py → import rpc（旧 import mdot 兼容）
+boot.py → import rpc
             │
             ├─ 读取/创建 /rpc.json → rpc.config_set()/reload()
             ├─ 冻结 shim ports/esp32/modules/rpc.py
@@ -19,9 +19,9 @@ boot.py → import rpc（旧 import mdot 兼容）
 
 ## 为什么用 C 网络任务
 
-- 旧 `mdot.py` 使用 asyncio + StreamReader/Writer，运行时 Python 堆开销大；在 BLE + WiFi + `feature_midea` 场景下容易触发 GC split heap 扩容，进一步挤占 IDF heap。
+- 旧 asyncio 版 HTTP 服务使用 StreamReader/Writer，运行时 Python 堆开销大；在 BLE + WiFi + `feature_midea` 场景下容易触发 GC split heap 扩容，进一步挤占 IDF heap。
 - 新实现把 socket、HTTP/WS/MQTT 状态机、静态缓冲全部放进 C（`_mdot`），网络任务不创建 Python 对象。
-- `ports/esp32/modules/rpc.py` 是冻结 shim，只负责读取 `/rpc.json`、调用 C 配置接口、暴露 Python API 和 `ws_handler`；`import rpc` 自动启动。`mdot.py` 仅作为旧模块名别名。
+- `ports/esp32/modules/rpc.py` 是冻结 shim，只负责读取 `/rpc.json`、调用 C 配置接口、暴露 Python API 和 `ws_handler`；`import rpc` 自动启动。
 
 ## 任务与并发
 
@@ -95,7 +95,7 @@ HTTP 端口/key 变更时，网络任务只关闭监听 socket，不关闭已接
 
 `build.py` 自动完成：
 
-1. 复制 `src/mod_mdot.c`、`src/mod_mdot.h` 到 `ports/esp32/`，`src/rpc.py`、`src/mdot.py` 到 `ports/esp32/modules/`
+1. 复制 `src/mod_mdot.c`、`src/mod_mdot.h` 到 `ports/esp32/`，`src/rpc.py` 到 `ports/esp32/modules/`
 2. `ports/esp32/esp32_common.cmake`：在 `list(APPEND MICROPY_SOURCE_PORT ...)` 中加入 `mod_mdot.c`
 3. `ports/esp32/main.c`：
    - `#include "mod_mdot.h"`
@@ -108,5 +108,5 @@ HTTP 端口/key 变更时，网络任务只关闭监听 socket，不关闭已接
 - 明文 1883，不支持 TLS/认证；未实现 ECDSA 验签
 - 最多 5 个 broker；8 个暂未启用
 - HTTP 单活跃连接，WS 最多 2 个
-- `ws_handler` 为同步函数；旧 `mdot.py` 的 async handler 需适配
+- `ws_handler` 为同步函数；旧 asyncio 版的 async handler 需适配
 - 设备未 NTP 时 `server_time` 基于 2000 纪元 + 运行时长，不是真实 Unix 时间

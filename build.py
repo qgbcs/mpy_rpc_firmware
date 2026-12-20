@@ -5,7 +5,7 @@
   1. 检查/安装系统构建依赖（Linux + apt 且 root 时自动安装）
   2. 克隆 MicroPython v1.29.0（浅克隆）
   3. 克隆 ESP-IDF v5.5.2（含子模块），必要时执行 install.sh esp32c3
-  4. 复制 src/mod_mdot.c、src/mod_mdot.h、src/rpc.py、src/mdot.py 并自动打补丁
+  4. 复制 src/mod_mdot.c、src/mod_mdot.h、src/rpc.py 并自动打补丁
   5. 导出 ESP-IDF 环境，编译 mpy-cross 与 ports/esp32 (ESP32_GENERIC_C3)
   6. 输出 bin 到仓库根目录 firmware.bin
 
@@ -123,7 +123,9 @@ def copy_sources(repo_root, mp_dir):
     for name in ("mod_mdot.c", "mod_mdot.h"):
         shutil.copy2(src / name, port_dir / name)
     shutil.copy2(src / "rpc.py", modules_dir / "rpc.py")
-    shutil.copy2(src / "mdot.py", modules_dir / "mdot.py")
+    stale_alias = modules_dir / "mdot.py"
+    if stale_alias.exists():
+        stale_alias.unlink()
     log("已复制源码到 %s" % port_dir)
 
 
