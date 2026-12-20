@@ -28,10 +28,10 @@ python3 build.py --workdir ~/.cache/mpy_rpc_firmware --jobs 16
 
 构建脚本会：
 
-1. 复制 `src/mod_mdot.c`、`src/mod_mdot.h` 到 `ports/esp32/`
+1. 复制 `src/mod_rpc.c`、`src/mod_rpc.h` 到 `ports/esp32/`
 2. 复制 `src/rpc.py` 到 `ports/esp32/modules/`
-3. 补丁 `ports/esp32/esp32_common.cmake`（加入 `mod_mdot.c`）
-4. 补丁 `ports/esp32/main.c`（include `mod_mdot.h`，`soft_reset_exit` 调用 `mdot_deinit()`）
+3. 补丁 `ports/esp32/esp32_common.cmake`（加入 `mod_rpc.c`）
+4. 补丁 `ports/esp32/main.c`（include `mod_rpc.h`，`soft_reset_exit` 调用 `rpc_deinit()`）
 5. 更新 `boards/sdkconfig.base` 的 lwIP 配置（`MAX_SOCKETS=12`、`MAX_ACTIVE_TCP=16`、`TCP_SND_BUF/WND=2920`），必要时清理缓存重新生成 sdkconfig
 6. 编译 mpy-cross 与 `ESP32_GENERIC_C3`
 7. 输出到仓库根目录 `firmware.bin` 并打印大小/sha256
@@ -39,7 +39,7 @@ python3 build.py --workdir ~/.cache/mpy_rpc_firmware --jobs 16
 ## 预编译固件与可复现性
 
 - 仓库根目录 `firmware.bin` 是仓库内唯一固件 bin，便于直接下载
-- 本次构建大小 1,715,168 字节，sha256 `6accf6da04e73e779b884f4382654b2b8dcf0200741927bd54a7cfc9d3af48f9`
+- 本次构建大小 1,715,168 字节，sha256 `69ffdeabb7a90847b9e618dd9bfcffc67479f0021f7ddea43bf3c407a24a38f5`
 - `build.py` 已启用 `CONFIG_APP_REPRODUCIBLE_BUILD=y` 和固定 `SOURCE_DATE_EPOCH`（2026-01-01 UTC），但**不同机器/不同源码目录/不同工具链版本编译出的 bin 不保证字节完全一致**：
   - 实测同机不同源码目录构建，除 ESP-IDF app descriptor 的 ELF SHA256（32 字节）和镜像尾部 SHA256（32 字节）外，其余字节完全一致（功能一致）
   - 跨机器时编译器/ESP-IDF/MicroPython 版本、调试路径等都可能不同，请以 sha256 和功能测试为准
@@ -120,8 +120,8 @@ client_mqtt.rpc(
 | 5 个 broker（本地测试，优化后） | 28,352 | 20,960 | ~49.3KB | 单次/连续 10 次 RPC 正常 |
 | 5 个 broker 压测后 | 25,888 | 19,160 | ~45.0KB | 5 个仍 READY，HTTP 正常 |
 
-- 网络任务栈：`MDOT_NET_STACK_WORDS=3584`（ESP-IDF 栈单位是**字节**），压测后 high-water 约剩 1.9KB
-- 静态配置缓冲：最多 5 个 broker；`MDOT_HOST_LEN=48`；`MDOT_SCRATCH_SIZE=1024`
+- 网络任务栈：`RPC_NET_STACK_WORDS=3584`（ESP-IDF 栈单位是**字节**），压测后 high-water 约剩 1.9KB
+- 静态配置缓冲：最多 5 个 broker；`RPC_HOST_LEN=48`；`RPC_SCRATCH_SIZE=1024`
 - 8 个 broker 实测会因 IDF 堆/lwIP 缓冲不足出现网络任务阻塞 15~40 秒、broker 掉线重连；需要进一步降低 lwIP 缓冲/静态内存或改变回包策略后再启用
 
 ## 应用：美的空调 BLE（apps/esp32c3_midea）
@@ -140,7 +140,7 @@ client_mqtt.rpc(
 ```
 build.py / build.sh       # 一键构建
 firmware.bin              # 仓库内唯一预编译固件（根目录）
-src/mod_mdot.c / .h       # C 模块 _mdot：网络任务、HTTP/WS/MQTT、job 调度
+src/mod_rpc.c / .h       # C 模块 _rpc：网络任务、HTTP/WS/MQTT、job 调度
 src/rpc.py                # 冻结模块 rpc：rpc.json、config_set、Python API
 docs/MODULE.md            # rpc 模块完整文档与示例
 docs/CONFIG.md            # rpc.json 配置参考

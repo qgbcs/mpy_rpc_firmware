@@ -1,0 +1,6 @@
+#ifndef MICROPY_INCLUDED_ESP32_MOD_RPC_H
+#define MICROPY_INCLUDED_ESP32_MOD_RPC_H
+
+void rpc_deinit(void);
+
+#endif // MICROPY_INCLUDED_ESP32_MOD_RPC_H

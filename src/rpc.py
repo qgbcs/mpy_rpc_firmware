@@ -1,7 +1,7 @@
 # rpc.py - 固件内置 HTTP/WS/MQTT RPC 配置与生命周期 shim（冻结进固件）
 # 主模块名: rpc（唯一对外模块名）。
 import gc, os, sys, time
-from _mdot import (run as _run, stop, stat, reset_stat,
+from _rpc import (run as _run, stop, stat, reset_stat,
                    ws_send_all, mqtt_start, mqtt_stop, http_config,
                    _bind_globals)
 

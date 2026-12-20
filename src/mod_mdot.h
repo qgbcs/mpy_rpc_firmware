@@ -1,6 +1,0 @@
-#ifndef MICROPY_INCLUDED_ESP32_MOD_MDOT_H
-#define MICROPY_INCLUDED_ESP32_MOD_MDOT_H
-
-void mdot_deinit(void);
-
-#endif // MICROPY_INCLUDED_ESP32_MOD_MDOT_H

@@ -1,12 +1,12 @@
 # ESP32-C3 MicroPython v1.29.0 固件内置 HTTP/WS/MQTT RPC — 内存实测记录
 
-> 历史记录说明：第 1~5 节是早期 `mdot`（3 broker / 8KB 网络栈）阶段的实测数据，保留作内存对比基线；
+> 历史记录说明：第 1~5 节是早期旧版实现（3 broker / 8KB 网络栈）阶段的实测数据，保留作内存对比基线；
 > 最新 `rpc`（5 broker 上限、网络栈 3584 字节、`/rpc.json` + `config_set`）说明见第 6 节和仓库根目录 `README.md`。
 > 当前唯一预编译固件位于仓库根目录 `firmware.bin`。
 
 测试设备：ESP32-C3，COM10 @ 115200，WiFi 已连接（IP 示例 `192.168.1.100`）。
 官方固件：ESP32_GENERIC_C3-20260824-v1.29.0.bin（MicroPython v1.29.0 / ESP-IDF v5.5.2）。
-早期自定义固件：`ESP32_GENERIC_C3_mdot_v1.29.0.bin`
+早期自定义固件（历史版本，非当前固件）
 （application 1,707,056 字节，total 1,772,592；相对官方 app +17,856 字节；sha256 `776d61d9018f5ae100e3d8f01b2855840886c2da2b39bccd3124b60daf24c31c`）。
 
 > 说明：`GC free` 为 `gc.mem_free()`；`IDF free` 为 `esp32.idf_heap_info(4)` 四个 heap 的 free 之和；
@@ -17,10 +17,10 @@
 
 | 场景 | GC free | IDF free | 总剩余 | 备注 |
 |---|---:|---:|---:|---|
-| 当前旧固件（`mdot.py` + asyncio + feature_midea + BLE/WiFi） | 37,744 ~ 39,136 | 39,448 | ~77,192 ~ 78,584（~76 KiB） | 旧固件实测基线；BLE 连接后曾只剩 3~8KB |
+| 旧固件（asyncio 版 + feature_midea + BLE/WiFi） | 37,744 ~ 39,136 | 39,448 | ~77,192 ~ 78,584（~76 KiB） | 旧固件实测基线；BLE 连接后曾只剩 3~8KB |
 | 官方 bin，无任何 py 代码（仅默认空 `boot.py`） | 177,040 | 161,184 | 338,224（330.3 KiB） | VFS 512 块中 509 空闲 |
 | 自定义固件，无任何 py 代码（clean） | 177,184 | 148,576 | 325,760（318.1 KiB） | 静态开销 12,464（~12.2 KiB） |
-| 自定义固件 + BLE + WiFi + webrepl + `feature_midea.mpy` + 内置 mdot HTTP/WS（无 MQTT 配置） | 35,440 | 24,352 | 59,792（58.4 KiB） | boot 日志 `STAGE_MDOT` |
+| 自定义固件 + BLE + WiFi + webrepl + `feature_midea.mpy` + 内置旧版 HTTP/WS（无 MQTT 配置） | 35,440 | 24,352 | 59,792（58.4 KiB） | 旧版启动日志 |
 | 自定义固件 + 上述全部 + 3 个 MQTT broker 已 READY | 35,216 | 22,396 | 57,612（56.3 KiB） | `gc.collect()` 后稳态 |
 | 上述全部 + HTTP 静态文件/RPC/WS/MQTT 压力测试后 | 31,632 | 20,920 | 52,552（51.3 KiB） | `gc.collect()` 后；IDF 最小空闲块 1,616 |
 
@@ -31,7 +31,7 @@
 
 ## 2. 分阶段启动内存（同一份 `boot.py` 顺序执行）
 
-### 2.1 官方固件 + BLE/WiFi/webrepl/feature_midea（无 mdot）
+### 2.1 官方固件 + BLE/WiFi/webrepl/feature_midea（无内置 RPC）
 
 | 阶段 | GC free | IDF free | 总剩余 |
 |---|---:|---:|---:|
@@ -45,7 +45,7 @@
 - STAGE_BLE: `[(6044,5664,5632,5664),(10576,28,20,28),(116496,88752,86016,88752),(126272,3628,3584,4)]`
 - STAGE_WIFI/MIDEA: `[(6044,5664,5632,5664),(10576,4,0,4),(116496,34100,32768,33644),(126272,4,0,4)]`
 
-### 2.2 自定义固件 + BLE/WiFi/webrepl/feature_midea/mdot HTTP/WS（无 MQTT 配置）
+### 2.2 自定义固件 + BLE/WiFi/webrepl/feature_midea/内置旧版 HTTP/WS（无 MQTT 配置）
 
 | 阶段 | GC free | IDF free | 总剩余 |
 |---|---:|---:|---:|
@@ -53,14 +53,14 @@
 | STAGE_BLE | 134,576 | 85,520 | 220,096 |
 | STAGE_WIFI | 81,024 | 27,236 | 108,260 |
 | STAGE_MIDEA | 38,912 | 27,256 | 66,168 |
-| STAGE_MDOT（import mdot 后，HTTP/WS 已启动） | 35,440 | 24,352 | 59,792 |
+| 旧版启动（导入旧模块后，HTTP/WS 已启动） | 35,440 | 24,352 | 59,792 |
 
 原始 IDF 四元组：
 - STAGE0: `[(6044,5664,5632,5664),(10576,10160,9216,10160),(113664,12968,12800,12968),(116496,115624,114688,115624)]`
 - STAGE_BLE: `[(6044,5664,5632,5664),(10576,24,16,24),(113664,3628,3584,4),(116496,76204,73728,76204)]`
 - STAGE_WIFI: `[(6044,5664,5632,5664),(10576,4,0,4),(113664,4,0,4),(116496,21564,20480,19612)]`
 - STAGE_MIDEA: `[(6044,5664,5632,5664),(10576,4,0,4),(113664,4,0,4),(116496,21584,20480,19612)]`
-- STAGE_MDOT: `[(6044,5664,5632,5664),(10576,4,0,4),(113664,4,0,4),(116496,18680,17408,18468)]`
+- 旧版启动: `[(6044,5664,5632,5664),(10576,4,0,4),(113664,4,0,4),(116496,18680,17408,18468)]`
 
 ### 2.3 自定义固件 clean（无 py 代码）
 
@@ -82,7 +82,7 @@
 
 - HTTP：`/token`、`/‑<代码>` RPC（如 `/-r=2%2B3` → `5`、`r=stat()`、异常 repr）、
   `/` 与 `/index.html`（14,590 字节，分块读取）、404、OPTIONS 204、HEAD、CORS 头。
-- WebSocket：`/ws` 文本/二进制回声；设置 `mdot.ws_handler` 后由 handler 接管并可 `mdot.ws_send_all()` 推送；
+- WebSocket：`/ws` 文本/二进制回声；设置 `rpc.ws_handler` 后由 handler 接管并可 `rpc.ws_send_all()` 推送；
   清空 handler 恢复回声。
 - MQTT RPC：3 个明文 1883 broker 全部 READY；PC 侧分别订阅 3 个 broker，均收到同一份回包（广播）；
   回包 `req_id` 已剥离 `|sig`；`r`/`stdout`/`ok`/`server_time`/`server_from` 字段完整且为合法 JSON；
@@ -92,11 +92,11 @@
 
 ## 4. 实现要点与源码
 
-源码位于仓库 `src/`（当前版本为 `rpc.py` + `mod_mdot.c`）：
+源码位于仓库 `src/`（当前版本为 `rpc.py` + `mod_rpc.c`）：
 
-- `mod_mdot.c`：C 模块 `_mdot`，独立 FreeRTOS 任务跑 HTTP/WS/MQTT 网络 I/O，不直接调用 MicroPython API；
+- `mod_rpc.c`：C 模块 `_rpc`，独立 FreeRTOS 任务跑 HTTP/WS/MQTT 网络 I/O，不直接调用 MicroPython API；
   exec、VFS 文件读取、`ws_handler` 通过 `mp_sched_schedule_node()` 回到 MicroPython 主任务执行，保证 BLE/单线程语义安全。
-- `mod_mdot.h`：`mdot_deinit()` 声明，soft reset 时清理任务/套接字。
+- `mod_rpc.h`：`rpc_deinit()` 声明，soft reset 时清理任务/套接字。
 - `rpc.py`：冻结模块 `rpc`，负责 `/rpc.json`、`config_set/config_get` 和 HTTP/WS/MQTT 启动；
   暴露 `run/stop/stat/reset_stat/ws_send_all/mqtt_start/ws_handler` 等。
 
@@ -107,9 +107,9 @@
 
 ### 构建集成
 
-1. 将 `mod_mdot.c`、`mod_mdot.h` 放到 `ports/esp32/`，`rpc.py` 放到 `ports/esp32/modules/`。
-2. `ports/esp32/esp32_common.cmake` 的 `MICROPY_SOURCE_PORT` 加入 `mod_mdot.c`。
-3. `ports/esp32/main.c` include `mod_mdot.h`，在 `soft_reset_exit:` 后调用 `mdot_deinit();`。
+1. 将 `mod_rpc.c`、`mod_rpc.h` 放到 `ports/esp32/`，`rpc.py` 放到 `ports/esp32/modules/`。
+2. `ports/esp32/esp32_common.cmake` 的 `MICROPY_SOURCE_PORT` 加入 `mod_rpc.c`。
+3. `ports/esp32/main.c` include `mod_rpc.h`，在 `soft_reset_exit:` 后调用 `rpc_deinit();`。
 4. `export IDF_PATH=/root/esp-idf IDF_PATH_FORCE=1 && . /root/esp-idf/export.sh` 后
    `make -C ports/esp32 BOARD=ESP32_GENERIC_C3 -j16`。
 
@@ -129,7 +129,7 @@ python -m esptool --port COM10 --baud 921600 write-flash 0x10000 firmware.bin
   公共 broker 上使用建议改用专用 topic 或后续补验签。
 - `server_time` 按 MicroPython `time.time()`（2000 纪元）换算成 Unix 毫秒；设备未做 NTP 对时，
   当前值等于 2000-01-01 + 运行时长，不是真实 UTC 时间；如需真实时间可加 NTP 同步。
-- `ws_handler` 为同步函数（`feature_midea` 为同步引擎）；旧 `mdot.py` 的 async handler 需要改为同步或包一层。
+- `ws_handler` 为同步函数（`feature_midea` 为同步引擎）；旧 asyncio 版的 async handler 需要改为同步或包一层。
 - 仅支持明文 1883 broker（当前上限 5 个），不支持 TLS/用户名密码。
 - 未在真实空调 BLE 连接下做长时间压力测试（已完成 BLE 控制器激活 + `feature_midea.prepare_ble()`）；
   如需验证 BLE 连接后的极限内存，可接入第二台 C3 做对端压力测试。
@@ -149,7 +149,7 @@ python -m esptool --port COM10 --baud 921600 write-flash 0x10000 firmware.bin
 https://github.com/qgbcs/mpy_rpc_firmware
 
 - 最新固件（rpc 模块版）：仓库根目录 `firmware.bin`（仓库内唯一固件 bin）
-  （1,715,168 字节，sha256 `6accf6da04e73e779b884f4382654b2b8dcf0200741927bd54a7cfc9d3af48f9`）
+  （1,715,168 字节，sha256 `69ffdeabb7a90847b9e618dd9bfcffc67479f0021f7ddea43bf3c407a24a38f5`）
 - 模块名统一为 `rpc`（`import rpc`），新增 `rpc.config_set(**ka)` 运行时动态配置并写回 `/rpc.json`
 - broker 上限 5：实测 4 稳定、5 优化后连续 10 次 RPC 压测稳定；8 仍因内存/lwIP 缓冲不足未启用
 - lwIP 配置：MAX_SOCKETS=12、MAX_ACTIVE_TCP=16、TCP_SND_BUF/WND=2920；网络任务栈 3584 字节（ESP-IDF `xTaskCreate` 栈深度单位是字节）

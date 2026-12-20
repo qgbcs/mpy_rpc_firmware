@@ -5,7 +5,7 @@
   1. 检查/安装系统构建依赖（Linux + apt 且 root 时自动安装）
   2. 克隆 MicroPython v1.29.0（浅克隆）
   3. 克隆 ESP-IDF v5.5.2（含子模块），必要时执行 install.sh esp32c3
-  4. 复制 src/mod_mdot.c、src/mod_mdot.h、src/rpc.py 并自动打补丁
+  4. 复制 src/mod_rpc.c、src/mod_rpc.h、src/rpc.py 并自动打补丁
   5. 导出 ESP-IDF 环境，编译 mpy-cross 与 ports/esp32 (ESP32_GENERIC_C3)
   6. 输出 bin 到仓库根目录 firmware.bin
 
@@ -120,20 +120,17 @@ def copy_sources(repo_root, mp_dir):
     if not port_dir.is_dir():
         raise SystemExit("找不到 MicroPython ESP32 port: %s" % port_dir)
     modules_dir.mkdir(exist_ok=True)
-    for name in ("mod_mdot.c", "mod_mdot.h"):
+    for name in ("mod_rpc.c", "mod_rpc.h"):
         shutil.copy2(src / name, port_dir / name)
     shutil.copy2(src / "rpc.py", modules_dir / "rpc.py")
-    stale_alias = modules_dir / "mdot.py"
-    if stale_alias.exists():
-        stale_alias.unlink()
     log("已复制源码到 %s" % port_dir)
 
 
 def patch_cmake(mp_dir):
     path = mp_dir / "ports" / "esp32" / "esp32_common.cmake"
     text = path.read_text(encoding="utf-8")
-    if "mod_mdot.c" in text:
-        log("esp32_common.cmake 已包含 mod_mdot.c，跳过补丁")
+    if "mod_rpc.c" in text:
+        log("esp32_common.cmake 已包含 mod_rpc.c，跳过补丁")
         return
     m = re.search(r"list\(APPEND MICROPY_SOURCE_PORT\b", text)
     if not m:
@@ -143,7 +140,7 @@ def patch_cmake(mp_dir):
         raise SystemExit("esp32_common.cmake 解析失败")
     line_start = text.rfind("\n", 0, end)
     insert_at = line_start + 1 if line_start >= 0 else end
-    text = text[:insert_at] + "    mod_mdot.c\n" + text[insert_at:]
+    text = text[:insert_at] + "    mod_rpc.c\n" + text[insert_at:]
     path.write_text(text, encoding="utf-8")
     log("已补丁 esp32_common.cmake")
 
@@ -152,23 +149,23 @@ def patch_main_c(mp_dir):
     path = mp_dir / "ports" / "esp32" / "main.c"
     text = path.read_text(encoding="utf-8")
     changed = False
-    if '#include "mod_mdot.h"' not in text:
+    if '#include "mod_rpc.h"' not in text:
         anchor = '#include "modnetwork.h"\n'
         if anchor not in text:
             raise SystemExit("main.c 中找不到 modnetwork.h include")
-        text = text.replace(anchor, anchor + '#include "mod_mdot.h"\n', 1)
+        text = text.replace(anchor, anchor + '#include "mod_rpc.h"\n', 1)
         changed = True
-    if "mdot_deinit()" not in text:
+    if "rpc_deinit()" not in text:
         anchor = "soft_reset_exit:\n"
         if anchor not in text:
             raise SystemExit("main.c 中找不到 soft_reset_exit:")
-        text = text.replace(anchor, anchor + "\n    mdot_deinit();\n", 1)
+        text = text.replace(anchor, anchor + "\n    rpc_deinit();\n", 1)
         changed = True
     if changed:
         path.write_text(text, encoding="utf-8")
-        log("已补丁 main.c（include + soft_reset_exit 调用 mdot_deinit）")
+        log("已补丁 main.c（include + soft_reset_exit 调用 rpc_deinit）")
     else:
-        log("main.c 已包含 mdot 补丁，跳过")
+        log("main.c 已包含 rpc 补丁，跳过")
 
 
 def patch_sdkconfig(mp_dir):

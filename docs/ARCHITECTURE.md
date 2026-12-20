@@ -9,8 +9,8 @@ boot.py → import rpc
             ├─ 冻结 shim ports/esp32/modules/rpc.py
             │     └─ ws_handler / config_set / config_get / stat ...
             │
-            └─ C 模块 _mdot (ports/esp32/mod_mdot.c)
-                  ├─ FreeRTOS 网络任务 mdot_net（3584 字节栈）
+            └─ C 模块 _rpc (ports/esp32/mod_rpc.c)
+                  ├─ FreeRTOS 网络任务 rpc_net（3584 字节栈）
                   │    ├─ HTTP 静态文件 + RPC + WebSocket
                   │    └─ MQTT 3.1.1 客户端状态机（最多 5 个明文 broker）
                   └─ mp_sched_schedule_node() 回调到 MicroPython 主任务
@@ -20,15 +20,15 @@ boot.py → import rpc
 ## 为什么用 C 网络任务
 
 - 旧 asyncio 版 HTTP 服务使用 StreamReader/Writer，运行时 Python 堆开销大；在 BLE + WiFi + `feature_midea` 场景下容易触发 GC split heap 扩容，进一步挤占 IDF heap。
-- 新实现把 socket、HTTP/WS/MQTT 状态机、静态缓冲全部放进 C（`_mdot`），网络任务不创建 Python 对象。
+- 新实现把 socket、HTTP/WS/MQTT 状态机、静态缓冲全部放进 C（`_rpc`），网络任务不创建 Python 对象。
 - `ports/esp32/modules/rpc.py` 是冻结 shim，只负责读取 `/rpc.json`、调用 C 配置接口、暴露 Python API 和 `ws_handler`；`import rpc` 自动启动。
 
 ## 任务与并发
 
-- 网络任务：`xTaskCreate(mdot_net_task, "mdot_net", 3584, NULL, 1, &g_net_task)`
+- 网络任务：`xTaskCreate(rpc_net_task, "rpc_net", 3584, NULL, 1, &g_net_task)`
   - 注意 ESP-IDF `xTaskCreate` 栈深度单位是**字节**（`portSTACK_TYPE=uint8_t`），不是字；3584 字节压测后 high-water 约剩 1.9KB。
 - 所有 socket 非阻塞 + `select()` 10ms 超时；HTTP 一次只服务一个活跃连接，WS 最多 2 个，MQTT 最多 5 个 broker。
-- 网络任务绝不直接调用 MicroPython API。需要执行 Python 时创建 `mdot_job_t`，用 `mp_sched_schedule_node()` 回调主任务：
+- 网络任务绝不直接调用 MicroPython API。需要执行 Python 时创建 `rpc_job_t`，用 `mp_sched_schedule_node()` 回调主任务：
   - `JOB_HTTP_RPC`：URL 解码后的代码在 `rpc` 模块 globals 中 exec，取 `r`，非 `str` 用 `repr`
   - `JOB_MQTT_RPC`：解析 JSON 请求，执行代码，构造 JSON 回包
   - `JOB_FILE_READ`：分块读取静态文件
@@ -40,7 +40,7 @@ boot.py → import rpc
 
 - `g_jobs[2]`：每个 job 含 2KB data 缓冲；`g_scratch[1024]` 用于 MQTT RPC code/result
 - `g_http_buf[2048]`、`g_ws_buf[1024]`、`g_mq_io[512]`、`g_mq_tx[256]`
-- `g_cfg` / `g_cfg_stage`：最多 5 个 broker，`MDOT_HOST_LEN=48`
+- `g_cfg` / `g_cfg_stage`：最多 5 个 broker，`RPC_HOST_LEN=48`
 - `g_dedup[16]`：req_id 24 字节 + 时间戳，TTL 150 秒
 - `g_brokers[5]`：host 48 + port + fd + 状态 + 定时字段
 
@@ -95,11 +95,11 @@ HTTP 端口/key 变更时，网络任务只关闭监听 socket，不关闭已接
 
 `build.py` 自动完成：
 
-1. 复制 `src/mod_mdot.c`、`src/mod_mdot.h` 到 `ports/esp32/`，`src/rpc.py` 到 `ports/esp32/modules/`
-2. `ports/esp32/esp32_common.cmake`：在 `list(APPEND MICROPY_SOURCE_PORT ...)` 中加入 `mod_mdot.c`
+1. 复制 `src/mod_rpc.c`、`src/mod_rpc.h` 到 `ports/esp32/`，`src/rpc.py` 到 `ports/esp32/modules/`
+2. `ports/esp32/esp32_common.cmake`：在 `list(APPEND MICROPY_SOURCE_PORT ...)` 中加入 `mod_rpc.c`
 3. `ports/esp32/main.c`：
-   - `#include "mod_mdot.h"`
-   - `soft_reset_exit:` 后调用 `mdot_deinit();`
+   - `#include "mod_rpc.h"`
+   - `soft_reset_exit:` 后调用 `rpc_deinit();`
 4. `boards/sdkconfig.base` 写入 lwIP 配置并清理缓存 sdkconfig
 5. 编译 mpy-cross 与 `ports/esp32`，复制 bin 到仓库根目录 `firmware.bin`
 
