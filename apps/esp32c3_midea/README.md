@@ -9,10 +9,12 @@
 apps/esp32c3_midea/
 ├── device/                     # 设备端源码（复制到设备文件系统根目录）
 │   ├── feature_midea.py        # 美的空调 BLE 直连协议、握手、RPC 函数
+│   ├── ble_rpc.py              # BLE 互联 RPC：设备间通过蓝牙执行任意代码
 │   ├── blescan.py              # BLE 扫描诊断脚本
 │   └── midea_diag.py           # WiFi/BLE/IDF 堆诊断脚本
 ├── prebuilt/                   # 可选预编译字节码（节省设备 RAM）
 │   ├── feature_midea.mpy
+│   ├── ble_rpc.mpy
 │   └── midea_diag.mpy
 ├── web/
 │   └── midea.html              # 网页控制台（部署时复制为设备 /index.html）
@@ -76,6 +78,45 @@ client_mqtt.rpc("r=midea.state()", t='ESP32C3_XXXXXXXXXXXX', o=6, k=0, mb=6)
 网页控制台：把 `web/midea.html` 复制到设备 `/index.html`，浏览器访问
 `http://<设备IP>/`；页面顶部可填写设备地址（默认占位 `http://192.168.1.100`）。
 
+## BLE RPC 互联（`ble_rpc`）
+
+`ble_rpc` 让两台 ESP32-C3 通过 BLE 互相发送 RPC 代码并取回结果，不依赖 WiFi/MQTT。
+服务端在固件 `rpc` 模块的 globals 中执行代码（与 HTTP/MQTT RPC 同一命名空间），
+结果取变量 `r`，返回 JSON；协议为 GATT service `0xFFF0` / RX `0xFFF1` write /
+TX `0xFFF2` notify，长度前缀分片，自动协商 MTU。
+
+设备端部署 `ble_rpc.py` 或 `ble_rpc.mpy` 到根目录后：
+
+```python
+import ble_rpc as br
+
+# 被调用方：广播并提供 BLE RPC 服务（默认名称 BRPC-<机器ID后4位>）
+br.serve()
+
+# 调用方：扫描/连接/执行任意代码
+items = br.scan(3)              # [{'addr': '..', 'name': 'BRPC-87B4', 'rssi': ..}, ...]
+br.connect('BRPC-87B4')         # 也可传 scan 结果或 MAC
+print(br.rpc('r=1+1'))          # {'ok': True, 'r': '2'}
+print(br.rpc("import os; r=os.listdir('/')"))
+print(br.rpc('r=1/0'))          # {'ok': False, 'error': "ZeroDivisionError(...)"}
+br.disconnect()
+
+# 一步完成（扫描+连接+调用+断开）
+print(br.call('BRPC-87B4', 'r=6*7'))
+
+# 状态/停止
+print(br.status())
+br.stop()
+```
+
+注意：
+
+- 两端 `boot.py` 仍需先激活 BLE 控制器再初始化 WiFi（见上文）。
+- `ble_rpc` 会占用 `bluetooth.BLE().irq(...)` 回调；MicroPython 的 BLE IRQ 只有一个
+  回调入口，不要和 `feature_midea` 的 BLE 扫描/连接同时使用（除非自行做 IRQ 分发）。
+- 服务端执行代码期间会占用 MicroPython 主任务，与 HTTP/MQTT RPC 一样是同步执行。
+- 请求/响应上限 8KB（`_MAX_CODE`），单包按协商 MTU 分片（默认 20 字节，最大 244 字节）。
+
 ## 编译 `.mpy`（可选）
 
 `prebuilt/` 中的 `.mpy` 由对应 `.py` 编译而来，用于降低设备导入时的 RAM 占用。
@@ -83,6 +124,7 @@ client_mqtt.rpc("r=midea.state()", t='ESP32C3_XXXXXXXXXXXX', o=6, k=0, mb=6)
 
 ```bash
 mpy-cross -march=rv32imc -o prebuilt/feature_midea.mpy device/feature_midea.py
+mpy-cross -march=rv32imc -o prebuilt/ble_rpc.mpy device/ble_rpc.py
 mpy-cross -march=rv32imc -o prebuilt/midea_diag.mpy device/midea_diag.py
 ```
 
