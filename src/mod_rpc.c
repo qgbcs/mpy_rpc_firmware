@@ -515,7 +515,10 @@ static void obj_to_text(mp_obj_t obj, char *out, size_t cap, size_t *out_len) {
     if (out_len) *out_len = n;
 }
 
-/* Execute code in RPC globals with a fresh locals dict, like rpc.py.
+/* Execute code in RPC globals, sharing one namespace for globals and locals
+ * like the local rpc_executor.py (globals() == locals()).  A fresh locals
+ * dict would drop imports/assignments after each request and hide top-level
+ * names from functions defined in the same request.
  * Returns 0 on success (result text in out), -1 on exception (repr in out). */
 static int rpc_exec(const char *code, char *out, size_t out_cap, size_t *out_len) {
     nlr_buf_t nlr;
@@ -524,7 +527,7 @@ static int rpc_exec(const char *code, char *out, size_t out_cap, size_t *out_len
         if (globals == MP_OBJ_NULL) {
             globals = MP_OBJ_FROM_PTR(&MP_STATE_VM(dict_main));
         }
-        mp_obj_t locals = mp_obj_new_dict(0);
+        mp_obj_t locals = globals;
         mp_obj_t src = mp_obj_new_str(code, strlen(code));
         mp_obj_t args[3] = {src, globals, locals};
         mp_call_function_n_kw(MP_OBJ_FROM_PTR(&mp_builtin_exec_obj), 3, 0, args);
