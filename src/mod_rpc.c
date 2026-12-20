@@ -163,6 +163,7 @@ typedef struct {
     uint8_t hs_buf[8];
     uint32_t next_retry;
     uint32_t backoff;
+    uint32_t ip_be;       /* 缓存解析到的 IPv4，避免重连时阻塞 DNS */
     uint32_t last_tx;
     uint32_t last_rx;
     uint32_t ping_at;
@@ -1118,21 +1119,30 @@ static void mqtt_broker_fail(int bi) {
 
 static void mqtt_broker_start(int bi) {
     rpc_broker_t *b = &g_brokers[bi];
-    char portstr[8];
-    snprintf(portstr, sizeof(portstr), "%u", (unsigned)b->port);
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-    struct addrinfo *res = NULL;
-    int r = getaddrinfo(b->host, portstr, &hints, &res);
-    if (r != 0 || res == NULL) {
-        mqtt_broker_fail(bi);
-        return;
-    }
     struct sockaddr_in addr;
-    memcpy(&addr, res->ai_addr, sizeof(addr));
-    freeaddrinfo(res);
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(b->port);
+    if (b->ip_be != 0) {
+        addr.sin_addr.s_addr = b->ip_be;
+    } else {
+        char portstr[8];
+        snprintf(portstr, sizeof(portstr), "%u", (unsigned)b->port);
+        struct addrinfo hints;
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        struct addrinfo *res = NULL;
+        int r = getaddrinfo(b->host, portstr, &hints, &res);
+        if (r != 0 || res == NULL) {
+            mqtt_broker_fail(bi);
+            return;
+        }
+        const struct sockaddr_in *sa = (const struct sockaddr_in *)res->ai_addr;
+        addr.sin_addr.s_addr = sa->sin_addr.s_addr;
+        b->ip_be = addr.sin_addr.s_addr;
+        freeaddrinfo(res);
+    }
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {
         mqtt_broker_fail(bi);
@@ -2160,7 +2170,7 @@ static void mqtt_poll(fd_set *rfds, fd_set *wfds) {
             }
         } else if (b->state == MQ_READY) {
             if (b->ping_pending) {
-                if ((int32_t)(now - b->ping_at) >= 10000) {
+                if ((int32_t)(now - b->ping_at) >= 30000) {
                     mqtt_broker_fail(bi);
                     continue;
                 }
