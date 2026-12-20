@@ -152,6 +152,7 @@ let busy = false;
 let pollTimer = null;
 let lastLog = '';
 let lastError = '';
+let mideaReadyBase = '';
 
 function logLine(text){
   const box = document.getElementById('log');
@@ -165,7 +166,25 @@ function setDot(kind){
   dot.className = kind || '';
 }
 
+async function ensureMidea(){
+  const base = baseInput.value.replace(/\/+$/, '');
+  if (mideaReadyBase === base) return;
+  // 固件开机不再导入 feature_midea；首次由页面发 RPC 时才按需加载并准备 BLE 引擎
+  const code = 'import feature_midea\nmidea=feature_midea\nr=midea.prepare_ble()';
+  const url = base + '/-' + encodeURIComponent(code);
+  const response = await fetch(url, {cache:'no-store'});
+  const text = await response.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch(e) { data = null; }
+  if (!response.ok || !data || data.ok === false) {
+    throw new Error(text || ('HTTP ' + response.status));
+  }
+  mideaReadyBase = base;
+  logLine('已按需加载 feature_midea');
+}
+
 async function rpc(code, quiet){
+  await ensureMidea();
   const base = baseInput.value.replace(/\/+$/, '');
   const url = base + '/-r=' + encodeURIComponent(code);
   const response = await fetch(url, {cache:'no-store'});
@@ -173,7 +192,7 @@ async function rpc(code, quiet){
   let data = null;
   try { data = JSON.parse(text); } catch(e) { data = null; }
   if (!quiet) logLine(`${code} → ${(text||'').slice(0,160)}`);
-  if (data === null) throw new Error(text || '不是 JSON 返回');
+  if (data === null) { mideaReadyBase = ''; throw new Error(text || '不是 JSON 返回'); }
   return data;
 }
 

@@ -37,20 +37,24 @@ apps/esp32c3_midea/
 /index.html           # 由 web/midea.html 复制/重命名
 ```
 
-`boot.py` 参考顺序（BLE 必须先于 WiFi 初始化）：
+`boot.py` 参考顺序（BLE 控制器必须先于 WiFi 初始化；`feature_midea` 默认懒加载）：
 
 ```python
 import bluetooth
-import feature_midea
 
-# 1. 先初始化 BLE 控制器和 feature_midea 引擎
+# 1. 先激活 BLE 控制器（否则 WiFi 启动后再初始化 BLE 会触发 emi.c 164 assert）
 bluetooth.BLE().active(True)
-feature_midea.prepare_ble()
 
 # 2. 再连接 WiFi（凭据放设备本地 wifi.json 或 boot.py，不要提交）
 # 3. 最后启动内置 rpc（HTTP/WS/MQTT）
 import rpc
+# 注意：boot.py 不导入 feature_midea，开机不加载空调模块
 ```
+
+`feature_midea` 只在 `midea.html` 首次发起 RPC 时按需加载并调用 `prepare_ble()`：
+`midea.html` 会先执行一次 `import feature_midea; midea=feature_midea; r=midea.prepare_ble()`，
+之后 `midea.state()` / `midea.scan()` / `midea.connect()` 等调用均可用。
+如果不用网页而直接通过 HTTP/MQTT RPC 调用，需要先手动执行一次上述加载代码。
 
 ## 调用示例
 
