@@ -22,26 +22,7 @@ _active_key = DEFAULT_KEY
 _active_port = 80
 _active_rc = None
 
-_ALIASES = {
-    'broker_list': 'broker_list', 'brokers': 'broker_list', 'bl': 'broker_list',
-    'broker_list_add': 'broker_list_add', 'add_broker': 'broker_list_add',
-    'add_brokers': 'broker_list_add', 'broker_add': 'broker_list_add',
-    'badd': 'broker_list_add', 'add': 'broker_list_add',
-    'broker_list_del': 'broker_list_del', 'del_broker': 'broker_list_del',
-    'del_brokers': 'broker_list_del', 'broker_del': 'broker_list_del',
-    'bdel': 'broker_list_del', 'del': 'broker_list_del',
-    'request_topic': 'request_topic', 'topic': 'request_topic',
-    't': 'request_topic', 'q': 'request_topic', 'request': 'request_topic',
-    'mqtt_reply_topic': 'mqtt_reply_topic', 'reply_topic': 'mqtt_reply_topic',
-    'rt': 'mqtt_reply_topic',
-    'key': 'key', 'http_key': 'key', 'k': 'key',
-    'http_port': 'http_port', 'port': 'http_port',
-    'http_enable': 'http_enable',
-    'mqtt_enable': 'mqtt_enable',
-    'client_id': 'client_id', 'cid': 'client_id',
-    'broker_list_no': 'broker_list_no',
-    'request_topic_map': 'request_topic_map',
-}
+_ALIASES = None  # 首次 config_set 时按需构建，减少启动期常驻堆占用
 
 
 def machine_id():
@@ -168,7 +149,7 @@ def _default_config(mid):
     }
 
 
-def _read_doc(path, mid):
+def _read_doc(path, mid, with_text=True):
     try:
         with open(path) as f:
             text = f.read()
@@ -179,7 +160,9 @@ def _read_doc(path, mid):
         doc = json.loads(text)
         if not isinstance(doc, dict):
             raise ValueError('root must be object')
-        return doc, text
+        if with_text:
+            return doc, text
+        return doc, None
     except Exception as e:
         raise ValueError(str(e))
 
@@ -210,7 +193,7 @@ def _load_config():
     """读取配置；首次运行自动创建默认 /rpc.json；坏 JSON 降级不阻塞启动。"""
     mid = machine_id()
     try:
-        doc, text = _read_doc(_config_path, mid)
+        doc, _ = _read_doc(_config_path, mid, False)
     except Exception as e:
         print('[rpc] rpc.json:', e)
         return {'http_enable': True, 'http_port': 80, 'key': DEFAULT_KEY,
@@ -348,15 +331,11 @@ def _apply_config():
         'path': _config_path,
         'machine_id': mid,
         'request_topic': rc['topic'],
-        'topic': rc['topic'],
         'mqtt_reply_topic': rc['reply_topic'],
-        'reply_topic': rc['reply_topic'],
         'brokers': list(rc['brokers']),
-        'broker_list': list(rc['brokers']),
         'n_brokers': len(rc['brokers']),
         'max_brokers': MAX_BROKERS,
         'key': rc['key'],
-        'http_key': rc['key'],
         'http_port': rc['http_port'],
         'http_enable': rc['http_enable'],
         'mqtt_enable': rc['mqtt_enable'],
@@ -366,16 +345,42 @@ def _apply_config():
 
 
 def config_get():
-    """返回当前生效的 rpc 配置。"""
+    """返回当前生效的 rpc 配置（含兼容别名键，均为独立副本）。"""
     if _active_rc is None:
-        return _apply_config()
+        _apply_config()
     out = dict(_active_rc)
-    out['brokers'] = list(_active_rc['brokers'])
-    out['broker_list'] = list(_active_rc['brokers'])
+    brokers = list(_active_rc['brokers'])
+    out['brokers'] = brokers
+    out['broker_list'] = list(brokers)
+    out['topic'] = _active_rc['request_topic']
+    out['reply_topic'] = _active_rc['mqtt_reply_topic']
+    out['http_key'] = _active_rc['key']
     return out
 
 
 def _normalize_updates(kwargs):
+    global _ALIASES
+    if _ALIASES is None:
+        _ALIASES = {
+            'broker_list': 'broker_list', 'brokers': 'broker_list', 'bl': 'broker_list',
+            'broker_list_add': 'broker_list_add', 'add_broker': 'broker_list_add',
+            'add_brokers': 'broker_list_add', 'broker_add': 'broker_list_add',
+            'badd': 'broker_list_add', 'add': 'broker_list_add',
+            'broker_list_del': 'broker_list_del', 'del_broker': 'broker_list_del',
+            'del_brokers': 'broker_list_del', 'broker_del': 'broker_list_del',
+            'bdel': 'broker_list_del', 'del': 'broker_list_del',
+            'request_topic': 'request_topic', 'topic': 'request_topic',
+            't': 'request_topic', 'q': 'request_topic', 'request': 'request_topic',
+            'mqtt_reply_topic': 'mqtt_reply_topic', 'reply_topic': 'mqtt_reply_topic',
+            'rt': 'mqtt_reply_topic',
+            'key': 'key', 'http_key': 'key', 'k': 'key',
+            'http_port': 'http_port', 'port': 'http_port',
+            'http_enable': 'http_enable',
+            'mqtt_enable': 'mqtt_enable',
+            'client_id': 'client_id', 'cid': 'client_id',
+            'broker_list_no': 'broker_list_no',
+            'request_topic_map': 'request_topic_map',
+        }
     upd = {}
     for k, v in kwargs.items():
         canon = _ALIASES.get(k)
@@ -515,7 +520,8 @@ def config_set(path=None, force_write=False, **kwargs):
     _resolve_config(doc, mid, strict=True)
     _write_json(_config_path, doc)
     try:
-        return _apply_config()
+        _apply_config()
+        return config_get()
     except Exception:
         # 应用失败回滚文件
         try:
@@ -549,7 +555,8 @@ def reload(path=None):
         if not isinstance(path, str) or not path.startswith('/'):
             raise ValueError('path must be absolute path')
         _config_path = path
-    return _apply_config()
+    _apply_config()
+    return config_get()
 
 
 def run(port=None, host=None, wifi=None):
