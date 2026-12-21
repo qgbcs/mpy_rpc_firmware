@@ -117,6 +117,38 @@ br.stop()
 - 服务端执行代码期间会占用 MicroPython 主任务，与 HTTP/MQTT RPC 一样是同步执行。
 - 请求/响应上限 8KB（`_MAX_CODE`），单包按协商 MTU 分片（默认 20 字节，最大 244 字节）。
 
+### 默认 unified 协议（ESP32 与手机一致）
+
+`ble_rpc` 默认使用 unified 协议，ESP32 与手机共用同一套底层约定：
+
+- 128-bit Service/RX/TX UUID：`6d713a20-...` / `6d713a21-...` / `6d713a22-...`
+- 4 字节大端长度分帧
+- UTF-8 JSON envelope：请求 `{"id","code","timeout"}`，响应
+  `{"id","ok","r","stdout","error","elapsed_ms"}`
+- ESP32 既可以作为 client 调手机，也可以作为 server 被手机/另一台 ESP32 调用
+
+```python
+import ble_rpc as br
+
+# ESP32 作为 client 调手机（默认就是 unified，无需传 profile）
+items = br.scan(3)
+br.connect(items[0], timeout=10)
+print(br.rpc('r=1+1', timeout=5))
+print(br.call(code='r=6*7', timeout=8))
+
+# ESP32 作为 server，广播 unified GATT 服务，供手机/ESP32 调用
+br.serve()
+br.stop()
+```
+
+手机侧模块名同样为 `ble_rpc.py`（部署到手机 site-packages），接口对齐为
+`serve()/stop()/status()`，可直接 `import ble_rpc as br`。
+
+兼容旧设备：显式传 `profile="esp"` 可使用原 16-bit UUID
+`0xFFF0/0xFFF1/0xFFF2`、2 字节小端分帧和原始代码请求；`profile="phone"` 是
+`profile="unified"` 的别名。unified 请求上限 16KB、代码上限 8KB、响应上限 16KB；
+ESP32 服务端的 `stdout` 当前为空字符串，其余字段与手机侧一致。
+
 ## 编译 `.mpy`（可选）
 
 `prebuilt/` 中的 `.mpy` 由对应 `.py` 编译而来，用于降低设备导入时的 RAM 占用。

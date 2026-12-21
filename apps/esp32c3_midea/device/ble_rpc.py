@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
 """ble_rpc.py - ESP32-C3 MicroPython 蓝牙互联 RPC 模块。
 
-两台设备都可通过 BLE 互相发送 RPC 代码并取回结果：
-- 服务端：serve() 注册 GATT 服务并广播；收到请求后在固件 rpc 模块的 globals
-  中执行代码（与 HTTP/MQTT RPC 同一命名空间），取变量 r 作为结果，回 JSON。
+默认使用 unified 协议（ESP32 与手机完全一致）：
+- 服务端：serve() 注册 128-bit GATT 服务并广播；收到 JSON 请求后在固件 rpc
+  模块的 globals 中执行代码（与 HTTP/MQTT RPC 同一命名空间），回 JSON。
 - 客户端：scan() / connect() / rpc() / disconnect()，或 call() 一步完成。
-- 协议：2 字节小端长度 + 数据；请求为 UTF-8 代码，响应为 UTF-8 JSON。
-  GATT service 0xFFF0 / RX 0xFFF1 write / TX 0xFFF2 notify。
+- 协议：4 字节大端长度 + UTF-8 JSON envelope；service 6d713a20-... /
+  RX 6d713a21-... write / TX 6d713a22-... notify；请求 id/code/timeout，
+  响应 id/ok/r/stdout/error/elapsed_ms。
+- 兼容旧设备：显式传 profile="esp" 可使用原 16-bit 0xFFF0/0xFFF1/0xFFF2、
+  2 字节小端分帧和原始代码请求；profile="phone" 是 unified 的别名。
 - 不修改 boot.py / WiFi / MQTT 主流程；BLE 控制器沿用 boot.py 的提前激活。
 """
 import gc
@@ -51,22 +54,73 @@ _UUID_CCCD = 0x2902
 _CHUNK_MIN = 20
 _CHUNK_MAX = 244
 _MAX_CODE = 8192
+_MAX_REQ_PHONE = 16384
+_MAX_RESP_PHONE = 16384
 _ADV_US = 100000
 _RX_BUF_SIZE = 1024
+
+_PHONE_SVC_STR = '6d713a20-2b7e-4f1a-9f0d-6c1f2a3b4c5d'
+_PHONE_RX_STR = '6d713a21-2b7e-4f1a-9f0d-6c1f2a3b4c5d'
+_PHONE_TX_STR = '6d713a22-2b7e-4f1a-9f0d-6c1f2a3b4c5d'
+
+_ESP_PROFILE = {
+    'name': 'esp',
+    'svc': 0xFFF0,
+    'rx': 0xFFF1,
+    'tx': 0xFFF2,
+    'frame': 'le16',
+    'max_code': _MAX_CODE,
+}
+_UNIFIED_PROFILE = {
+    'name': 'unified',
+    'svc': _PHONE_SVC_STR,
+    'rx': _PHONE_RX_STR,
+    'tx': _PHONE_TX_STR,
+    'frame': 'be32',
+    'max_code': _MAX_CODE,
+    'max_req': _MAX_REQ_PHONE,
+    'max_resp': _MAX_RESP_PHONE,
+}
+
+
+def _get_profile(profile):
+    if profile is None:
+        return _UNIFIED_PROFILE
+    if isinstance(profile, dict):
+        return profile
+    key = str(profile).strip().lower()
+    if key in ('phone', 'unified', 'ble'):
+        return _UNIFIED_PROFILE
+    if key in ('esp', 'legacy'):
+        return _ESP_PROFILE
+    raise ValueError('unknown profile: %r' % (profile,))
+
+
+def _uuid_bytes(value):
+    try:
+        if isinstance(value, int):
+            return bytes((value & 0xFF, (value >> 8) & 0xFF))
+        if isinstance(value, (bytes, bytearray)):
+            return bytes(value)
+        return bytes(bluetooth.UUID(str(value)))
+    except Exception:
+        return None
 
 
 def _uuid_eq(uuid, value):
     try:
-        value = int(value)
-        if isinstance(uuid, int):
-            return uuid == value
-        if isinstance(uuid, (bytes, bytearray)):
-            raw = bytes(uuid)
-            if len(raw) == 2:
-                return (raw[0] | (raw[1] << 8)) == value
+        target = _uuid_bytes(value)
+        if target is None:
             return False
-        short = '%04x' % value
-        return short in str(uuid).lower().replace('-', '')
+        if isinstance(uuid, int):
+            if isinstance(value, int):
+                return uuid == value
+            if len(target) == 2:
+                return uuid == (target[0] | (target[1] << 8))
+            return False
+        raw = bytes(uuid)
+        return (raw == target or raw[::-1] == target or
+                raw == target[::-1] or raw[::-1] == target[::-1])
     except Exception:
         return False
 
@@ -88,9 +142,12 @@ def _mac_bytes(text):
     return bytes(out)
 
 
-def _parse_adv(raw):
+def _parse_adv(raw, profile=None):
     name = ''
     has_svc = False
+    profile = profile or _UNIFIED_PROFILE
+    target = profile.get('svc')
+    target_b = _uuid_bytes(target)
     i = 0
     n = len(raw)
     while i + 1 < n:
@@ -104,12 +161,22 @@ def _parse_adv(raw):
                 name = data.decode()
             except Exception:
                 name = ''
+        elif typ == 0x06 or typ == 0x07:
+            if target_b and len(target_b) == 16:
+                j = 0
+                while j + 16 <= len(data):
+                    chunk = data[j:j + 16]
+                    if chunk == target_b or chunk[::-1] == target_b:
+                        has_svc = True
+                    j += 16
         elif typ == 0x02 or typ == 0x03:
-            j = 0
-            while j + 1 < len(data):
-                if data[j] == 0xF0 and data[j + 1] == 0xFF:
-                    has_svc = True
-                j += 2
+            if isinstance(target, int):
+                j = 0
+                while j + 1 < len(data):
+                    if (data[j] == (target & 0xFF) and
+                            data[j + 1] == ((target >> 8) & 0xFF)):
+                        has_svc = True
+                    j += 2
         i += 1 + ln
     return name, has_svc
 
@@ -142,6 +209,8 @@ class Link:
 
         # server
         self.srv_on = False
+        self.srv_profile = _UNIFIED_PROFILE
+        self._gatt_profile_name = None
         self.srv_name = ''
         self.srv_rx_handle = None
         self.srv_tx_handle = None
@@ -157,6 +226,8 @@ class Link:
         self.adv_us = _ADV_US
 
         # client
+        self.cli_profile = _UNIFIED_PROFILE
+        self.req_id = 0
         self.cli_conn = None
         self.cli_mtu = 23
         self.cli_state = 'idle'
@@ -192,6 +263,14 @@ class Link:
         return self.ble
 
     def _adv_payload(self, name):
+        if self.srv_profile.get('frame') == 'be32':
+            # 128-bit service UUID + flags 占 21 字节，名称最多再放 8 字节（总 31）
+            svc_b = _uuid_bytes(self.srv_profile.get('svc'))
+            payload = b'\x02\x01\x06' + bytes([17, 0x07]) + svc_b
+            nb = name.encode()[:8]
+            if nb:
+                payload += bytes([len(nb) + 1, 0x09]) + nb
+            return payload
         nb = name.encode()
         if len(nb) > 20:
             nb = nb[:20]
@@ -214,7 +293,42 @@ class Link:
             pass
 
     # ---------------------------------------------------------- 服务端
-    def serve(self, name=None, adv_us=_ADV_US):
+    def _reset_ble(self):
+        self._adv_stop()
+        if self.ble is not None:
+            try:
+                if self.srv_conn is not None:
+                    self.ble.gap_disconnect(self.srv_conn)
+            except Exception:
+                pass
+            try:
+                if self.cli_conn is not None:
+                    self.ble.gap_disconnect(self.cli_conn)
+            except Exception:
+                pass
+            try:
+                self.ble.active(False)
+            except Exception:
+                pass
+        self.ble = None
+        self.irq_set = False
+        self.srv_conn = None
+        self.srv_rx_handle = None
+        self.srv_tx_handle = None
+        self.srv_buf = bytearray()
+        self.srv_pending = []
+        self.srv_scheduled = False
+        self._gatt_profile_name = None
+        self.cli_conn = None
+        self.cli_state = 'idle'
+        self.cli_buf = bytearray()
+        self.cli_resp = None
+
+    def serve(self, name=None, adv_us=_ADV_US, profile='unified'):
+        prof = _get_profile(profile)
+        if self._gatt_profile_name is not None and self._gatt_profile_name != prof.get('name'):
+            self._reset_ble()
+        self.srv_profile = prof
         self._init_ble()
         if name is None:
             name = 'BRPC-' + _id_suffix()
@@ -223,12 +337,13 @@ class Link:
             name = name[:20]
         if self.srv_rx_handle is None:
             handles = self.ble.gatts_register_services((
-                (_SVC_UUID, (
-                    (_RX_UUID, _FLAG_WRITE | _FLAG_WRITE_NR),
-                    (_TX_UUID, _FLAG_NOTIFY),
+                (bluetooth.UUID(prof['svc']), (
+                    (bluetooth.UUID(prof['rx']), _FLAG_WRITE | _FLAG_WRITE_NR),
+                    (bluetooth.UUID(prof['tx']), _FLAG_NOTIFY),
                 )),
             ))
             self.srv_rx_handle, self.srv_tx_handle = handles[0]
+            self._gatt_profile_name = prof.get('name')
             try:
                 self.ble.gatts_set_buffer(self.srv_rx_handle, _RX_BUF_SIZE, True)
             except Exception as e:
@@ -245,22 +360,41 @@ class Link:
 
     def _srv_feed(self, data):
         self.srv_buf.extend(data)
+        is_phone = self.srv_profile.get('frame') == 'be32'
         while True:
-            if len(self.srv_buf) < 2:
-                return
-            total = self.srv_buf[0] | (self.srv_buf[1] << 8)
-            if total > _MAX_CODE:
-                self.srv_buf = bytearray()
-                self.srv_err += 1
-                self.srv_log = 'code too long'
-                self.srv_pending.append(None)
-                self._srv_schedule()
-                return
-            if len(self.srv_buf) < 2 + total:
-                return
-            code = bytes(self.srv_buf[2:2 + total])
-            self.srv_buf = self.srv_buf[2 + total:]
-            self.srv_pending.append(code)
+            if is_phone:
+                if len(self.srv_buf) < 4:
+                    return
+                total = ((self.srv_buf[0] << 24) | (self.srv_buf[1] << 16) |
+                         (self.srv_buf[2] << 8) | self.srv_buf[3])
+                max_req = self.srv_profile.get('max_req', _MAX_REQ_PHONE)
+                if total > max_req:
+                    self.srv_buf = bytearray()
+                    self.srv_err += 1
+                    self.srv_log = 'request too long'
+                    self.srv_pending.append(None)
+                    self._srv_schedule()
+                    return
+                if len(self.srv_buf) < 4 + total:
+                    return
+                payload = bytes(self.srv_buf[4:4 + total])
+                self.srv_buf = self.srv_buf[4 + total:]
+            else:
+                if len(self.srv_buf) < 2:
+                    return
+                total = self.srv_buf[0] | (self.srv_buf[1] << 8)
+                if total > _MAX_CODE:
+                    self.srv_buf = bytearray()
+                    self.srv_err += 1
+                    self.srv_log = 'code too long'
+                    self.srv_pending.append(None)
+                    self._srv_schedule()
+                    return
+                if len(self.srv_buf) < 2 + total:
+                    return
+                payload = bytes(self.srv_buf[2:2 + total])
+                self.srv_buf = self.srv_buf[2 + total:]
+            self.srv_pending.append(payload)
             self._srv_schedule()
 
     def _srv_schedule(self):
@@ -315,11 +449,39 @@ class Link:
 
     def _srv_run(self, _arg):
         while self.srv_pending:
-            code = self.srv_pending.pop(0)
-            if code is None:
-                resp = {'ok': False, 'error': 'code too long'}
+            payload = self.srv_pending.pop(0)
+            is_phone = self.srv_profile.get('frame') == 'be32'
+            req_id = None
+            t0 = time.ticks_ms()
+            if is_phone:
+                if payload is None:
+                    resp = {'id': None, 'ok': False, 'r': None, 'stdout': '',
+                            'error': 'request too long', 'elapsed_ms': 0}
+                else:
+                    try:
+                        req = json.loads(payload.decode())
+                        req_id = req.get('id')
+                        code = req.get('code')
+                        if not isinstance(code, str) or not code.strip():
+                            raise ValueError('code is required')
+                    except Exception as e:
+                        resp = {'id': req_id, 'ok': False, 'r': None, 'stdout': '',
+                                'error': 'bad request: %r' % (e,), 'elapsed_ms': 0}
+                    else:
+                        res = self._exec_code(code)
+                        resp = {
+                            'id': req_id,
+                            'ok': bool(res.get('ok')),
+                            'r': res.get('r'),
+                            'stdout': res.get('stdout') or '',
+                            'error': res.get('error'),
+                            'elapsed_ms': time.ticks_diff(time.ticks_ms(), t0),
+                        }
             else:
-                resp = self._exec_code(code)
+                if payload is None:
+                    resp = {'ok': False, 'error': 'code too long'}
+                else:
+                    resp = self._exec_code(payload)
             self.srv_last = resp
             self.srv_count += 1
             if not resp.get('ok'):
@@ -327,11 +489,29 @@ class Link:
             conn = self.srv_conn
             if conn is None or self.srv_tx_handle is None:
                 continue
-            try:
-                body = json.dumps(resp).encode()
-            except Exception as e:
-                body = json.dumps({'ok': False, 'error': 'encode: %r' % (e,)}).encode()
-            frame = bytes([len(body) & 0xFF, (len(body) >> 8) & 0xFF]) + body
+            if is_phone:
+                try:
+                    body = json.dumps(resp).encode()
+                except Exception as e:
+                    body = json.dumps({'id': req_id, 'ok': False, 'r': None,
+                                       'stdout': '', 'error': 'encode: %r' % (e,),
+                                       'elapsed_ms': 0}).encode()
+                max_resp = self.srv_profile.get('max_resp', _MAX_RESP_PHONE)
+                if len(body) > max_resp:
+                    resp['r'] = str(resp.get('r'))[:1000] if resp.get('r') is not None else None
+                    resp['stdout'] = (resp.get('stdout') or '')[:1000]
+                    resp['error'] = 'response truncated (%d bytes)' % len(body)
+                    resp['truncated'] = True
+                    body = json.dumps(resp).encode()
+                n = len(body)
+                frame = bytes([(n >> 24) & 0xFF, (n >> 16) & 0xFF,
+                               (n >> 8) & 0xFF, n & 0xFF]) + body
+            else:
+                try:
+                    body = json.dumps(resp).encode()
+                except Exception as e:
+                    body = json.dumps({'ok': False, 'error': 'encode: %r' % (e,)}).encode()
+                frame = bytes([len(body) & 0xFF, (len(body) >> 8) & 0xFF]) + body
             step = _chunk_size(self.srv_mtu)
             off = 0
             while off < len(frame):
@@ -365,7 +545,7 @@ class Link:
     def _on_scan_result(self, data):
         try:
             addr_type, addr, _adv_type, rssi, adv = data[0], data[1], data[2], data[3], data[4]
-            name, has_svc = _parse_adv(bytes(adv))
+            name, has_svc = _parse_adv(bytes(adv), self.cli_profile)
             if not has_svc and not name.startswith('BRPC'):
                 return
             ab = bytes(addr)
@@ -383,7 +563,11 @@ class Link:
         except Exception as e:
             self.cli_last_error = 'scan parse: %r' % (e,)
 
-    def scan(self, seconds=3.0, prefix='BRPC'):
+    def scan(self, seconds=3.0, prefix='BRPC', profile='unified'):
+        prof = _get_profile(profile)
+        self.cli_profile = prof
+        if prof.get('frame') == 'be32' and prefix == 'BRPC':
+            prefix = None
         self._init_ble()
         self.scan_results = {}
         self.scan_done = False
@@ -454,13 +638,18 @@ class Link:
             return 0, addr
         return None, None
 
-    def connect(self, target=None, timeout=5.0, scan_seconds=3.0):
+    def connect(self, target=None, timeout=None, scan_seconds=3.0, profile='unified'):
+        prof = _get_profile(profile)
+        self.cli_profile = prof
+        if timeout is None:
+            timeout = 10.0 if prof.get('frame') == 'be32' else 5.0
         self._init_ble()
         if self.cli_conn is not None or self.cli_state in ('connecting', 'discovering', 'enabling', 'ready'):
             self.disconnect()
         self.cli_last_error = None
+        default_prefix = 'BRPC' if self.cli_profile.get('frame') == 'le16' else None
         if target is None:
-            items = self.scan(scan_seconds)
+            items = self.scan(scan_seconds, prefix=default_prefix, profile=self.cli_profile)
             if not items:
                 self.cli_last_error = 'no BRPC device found'
                 return False
@@ -469,7 +658,7 @@ class Link:
         if addr is None and isinstance(target, str):
             s = str(target).strip()
             if _mac_bytes(s) is None:
-                items = self.scan(scan_seconds, prefix=s)
+                items = self.scan(scan_seconds, prefix=default_prefix, profile=self.cli_profile)
                 if not items:
                     self.cli_last_error = 'device not found: ' + s
                     return False
@@ -530,22 +719,50 @@ class Link:
             pass
 
     # ---------------------------------------------------------- RPC
-    def rpc(self, code, timeout=8.0):
+    def rpc(self, code, timeout=8.0, profile='unified'):
+        self.cli_profile = _get_profile(profile)
         if self.ble is None or self.cli_conn is None or self.cli_state != 'ready':
             return {'ok': False, 'error': 'not connected'}
         if self.cli_rx_handle is None:
             return {'ok': False, 'error': 'rx handle missing'}
+        is_phone = self.cli_profile.get('frame') == 'be32'
         if isinstance(code, str):
-            payload = code.encode()
+            code_text = code
+            raw_code = code.encode()
         else:
-            payload = bytes(code)
-        if len(payload) > _MAX_CODE:
+            raw_code = bytes(code)
+            try:
+                code_text = raw_code.decode()
+            except Exception:
+                code_text = None
+        if len(raw_code) > self.cli_profile.get('max_code', _MAX_CODE):
             return {'ok': False, 'error': 'code too long'}
-        frame = bytes([len(payload) & 0xFF, (len(payload) >> 8) & 0xFF]) + payload
+        req_id = None
+        if is_phone:
+            if code_text is None:
+                return {'ok': False, 'error': 'code must be utf-8'}
+            self.req_id += 1
+            req_id = self.req_id
+            try:
+                payload = json.dumps({
+                    'id': req_id,
+                    'code': code_text,
+                    'timeout': timeout,
+                }).encode()
+            except Exception as e:
+                return {'ok': False, 'error': 'encode: %r' % (e,)}
+            n = len(payload)
+            frame = bytes([(n >> 24) & 0xFF, (n >> 16) & 0xFF,
+                           (n >> 8) & 0xFF, n & 0xFF]) + payload
+        else:
+            payload = raw_code
+            n = len(payload)
+            frame = bytes([n & 0xFF, (n >> 8) & 0xFF]) + payload
         self.cli_buf = bytearray()
         self.cli_resp = None
         self.cli_last_error = None
-        deadline = time.ticks_add(time.ticks_ms(), int(float(timeout) * 1000))
+        wait_seconds = float(timeout) + (2.0 if is_phone else 0.0)
+        deadline = time.ticks_add(time.ticks_ms(), int(wait_seconds * 1000))
         step = _chunk_size(self.cli_mtu)
         off = 0
         while off < len(frame):
@@ -575,18 +792,25 @@ class Link:
         self.cli_resp = None
         self.cli_buf = bytearray()
         try:
-            return json.loads(raw.decode())
+            resp = json.loads(raw.decode())
         except Exception as e:
             return {'ok': False, 'error': 'bad response: %r' % (e,)}
+        if req_id is not None and isinstance(resp, dict) and resp.get('id') != req_id:
+            return {'ok': False, 'error': 'id mismatch'}
+        return resp
 
-    def call(self, target=None, code='', timeout=10.0, scan_seconds=3.0, keep=False):
+    def call(self, target=None, code='', timeout=10.0, scan_seconds=3.0, keep=False, profile='unified'):
+        prof = _get_profile(profile)
+        self.cli_profile = prof
         opened = False
         if self.cli_conn is None or self.cli_state != 'ready':
-            if not self.connect(target, timeout=min(float(timeout), 5.0), scan_seconds=scan_seconds):
+            connect_timeout = min(float(timeout), 10.0 if self.cli_profile.get('frame') == 'be32' else 5.0)
+            if not self.connect(target, timeout=connect_timeout,
+                                scan_seconds=scan_seconds, profile=prof):
                 return {'ok': False, 'error': self.cli_last_error or 'connect failed'}
             opened = True
         try:
-            return self.rpc(code, timeout=timeout)
+            return self.rpc(code, timeout=timeout, profile=prof)
         finally:
             if opened and not keep:
                 self.disconnect()
@@ -603,6 +827,7 @@ class Link:
         self.srv_conn = None
         self.srv_buf = bytearray()
         self.srv_pending = []
+        self.cli_profile = _UNIFIED_PROFILE
         self.disconnect()
         return self.status()
 
@@ -617,6 +842,7 @@ class Link:
             'id': 'BRPC-' + _id_suffix(),
             'ble_mac': mac,
             'serve': self.srv_on,
+            'srv_profile': self.srv_profile.get('name'),
             'name': self.srv_name,
             'srv_conn': self.srv_conn,
             'srv_mtu': self.srv_mtu,
@@ -625,6 +851,7 @@ class Link:
             'srv_last': self.srv_last,
             'srv_log': self.srv_log,
             'client': self.cli_state,
+            'cli_profile': self.cli_profile.get('name'),
             'peer': self.cli_peer,
             'cli_conn': self.cli_conn,
             'cli_mtu': self.cli_mtu,
@@ -688,7 +915,7 @@ class Link:
                             self.cli_last_error = 'disconnected'
                         self.cli_state = 'error'
             elif event == _IRQ_GATTC_SERVICE_RESULT:
-                if _uuid_eq(data[3], 0xFFF0):
+                if _uuid_eq(data[3], self.cli_profile.get('svc')):
                     self.cli_svc_start = data[1]
                     self.cli_svc_end = data[2]
             elif event == _IRQ_GATTC_SERVICE_DONE:
@@ -705,16 +932,18 @@ class Link:
             elif event == _IRQ_GATTC_CHARACTERISTIC_RESULT:
                 handle = data[2]
                 uuid = data[4]
-                if _uuid_eq(uuid, 0xFFF1):
+                if _uuid_eq(uuid, self.cli_profile.get('rx')):
                     self.cli_rx_handle = handle
-                elif _uuid_eq(uuid, 0xFFF2):
+                elif _uuid_eq(uuid, self.cli_profile.get('tx')):
                     self.cli_tx_handle = handle
             elif event == _IRQ_GATTC_CHARACTERISTIC_DONE:
                 if self.cli_rx_handle is None or self.cli_tx_handle is None:
                     self.cli_last_error = 'characteristic not found'
                     self.cli_state = 'error'
                 else:
-                    end = self.cli_svc_end if self.cli_svc_end else self.cli_tx_handle + 4
+                    end = self.cli_tx_handle + 8
+                    if self.cli_svc_end and self.cli_svc_end < end:
+                        end = self.cli_svc_end
                     try:
                         self.ble.gattc_discover_descriptors(
                             self.cli_conn, self.cli_tx_handle, end)
@@ -753,10 +982,22 @@ class Link:
                 if data[0] != self.cli_conn:
                     return
                 self.cli_buf.extend(bytes(data[2]))
-                if self.cli_resp is None and len(self.cli_buf) >= 2:
-                    total = self.cli_buf[0] | (self.cli_buf[1] << 8)
-                    if len(self.cli_buf) >= 2 + total:
-                        self.cli_resp = bytes(self.cli_buf[2:2 + total])
+                if self.cli_resp is None:
+                    if self.cli_profile.get('frame') == 'be32':
+                        if len(self.cli_buf) >= 4:
+                            total = ((self.cli_buf[0] << 24) | (self.cli_buf[1] << 16) |
+                                     (self.cli_buf[2] << 8) | self.cli_buf[3])
+                            max_resp = self.cli_profile.get('max_resp', _MAX_RESP_PHONE)
+                            if total > max_resp:
+                                self.cli_last_error = 'response too long'
+                                self.cli_buf = bytearray()
+                                self.cli_state = 'error'
+                            elif len(self.cli_buf) >= 4 + total:
+                                self.cli_resp = bytes(self.cli_buf[4:4 + total])
+                    elif len(self.cli_buf) >= 2:
+                        total = self.cli_buf[0] | (self.cli_buf[1] << 8)
+                        if len(self.cli_buf) >= 2 + total:
+                            self.cli_resp = bytes(self.cli_buf[2:2 + total])
         except Exception as e:
             self.srv_log = 'irq %s: %r' % (event, e)
 
@@ -771,8 +1012,8 @@ def _get():
     return _link
 
 
-def serve(name=None, adv_us=_ADV_US):
-    return _get().serve(name=name, adv_us=adv_us)
+def serve(name=None, adv_us=_ADV_US, profile='unified'):
+    return _get().serve(name=name, adv_us=adv_us, profile=profile)
 
 
 def stop():
@@ -783,24 +1024,44 @@ def status():
     return _get().status()
 
 
-def scan(seconds=3.0, prefix='BRPC'):
-    return _get().scan(seconds=seconds, prefix=prefix)
+def scan(seconds=3.0, prefix='BRPC', profile='unified'):
+    return _get().scan(seconds=seconds, prefix=prefix, profile=profile)
 
 
-def connect(target=None, timeout=5.0, scan_seconds=3.0):
-    return _get().connect(target=target, timeout=timeout, scan_seconds=scan_seconds)
+def connect(target=None, timeout=None, scan_seconds=3.0, profile='unified'):
+    return _get().connect(target=target, timeout=timeout,
+                          scan_seconds=scan_seconds, profile=profile)
 
 
 def disconnect():
     _get().disconnect()
 
 
-def rpc(code, timeout=8.0):
-    return _get().rpc(code, timeout=timeout)
+def rpc(code, timeout=8.0, profile='unified'):
+    return _get().rpc(code, timeout=timeout, profile=profile)
 
 
-def call(target=None, code='', timeout=10.0, scan_seconds=3.0, keep=False):
-    return _get().call(target=target, code=code, timeout=timeout, scan_seconds=scan_seconds, keep=keep)
+def call(target=None, code='', timeout=10.0, scan_seconds=3.0, keep=False, profile='unified'):
+    return _get().call(target=target, code=code, timeout=timeout,
+                       scan_seconds=scan_seconds, keep=keep, profile=profile)
+
+
+def phone_scan(seconds=3.0):
+    return _get().scan(seconds=seconds, prefix=None, profile='unified')
+
+
+def phone_connect(target=None, timeout=10.0, scan_seconds=3.0):
+    return _get().connect(target=target, timeout=timeout,
+                          scan_seconds=scan_seconds, profile='unified')
+
+
+def phone_rpc(code, timeout=8.0):
+    return _get().rpc(code, timeout=timeout, profile='unified')
+
+
+def phone_call(target=None, code='', timeout=10.0, scan_seconds=3.0, keep=False):
+    return _get().call(target=target, code=code, timeout=timeout,
+                       scan_seconds=scan_seconds, keep=keep, profile='unified')
 
 
 def my_name():
